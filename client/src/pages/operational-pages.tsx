@@ -849,7 +849,6 @@ export function FinancePage() {
   const [from, setFrom] = useState(`${today().slice(0, 8)}01`);
   const [to, setTo] = useState(today());
   const [loading, setLoading] = useState(true);
-  const [saving, setSaving] = useState(false);
   const [incomeDialogOpen, setIncomeDialogOpen] = useState(false);
   const [savingIncome, setSavingIncome] = useState(false);
   const [incomeForm, setIncomeForm] = useState({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash" });
@@ -941,23 +940,13 @@ export function FinancePage() {
       ...periodExpenses.map((item) => ({ date: item.expense_date, type: "Gasto", description: `${item.category}: ${item.description}`, status: item.payment_status, amount: -Number(item.amount || 0) })),
       ...periodPurchases.map((item) => ({ date: item.purchase_date, type: "Compra", description: `${item.purchase_number} · ${item.supplier_name}`, status: item.payment_status, amount: -Number(item.total || 0) })),
     ].sort((a, b) => b.date.localeCompare(a.date));
-    return { billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit, cash, receivables, payables, periodPurchases: periodPurchases.reduce((sum, item) => sum + Number(item.total || 0), 0), stockValue, equity, transactionRows };
+    return {
+      billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit,
+      cash, receivables, commercialReceivables: Number(settings?.opening_receivables || 0) + outstandingReceivables,
+      loanReceivables, payables, periodPurchases: periodPurchases.reduce((sum, item) => sum + Number(item.total || 0), 0),
+      stockValue, equity, transactionRows,
+    };
   }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, from, to]);
-
-  const saveOpening = async () => {
-    if (!settings) return;
-    setSaving(true);
-    const { error } = await supabase.from("finance_settings").update({
-      opening_date: settings.opening_date,
-      opening_cash: Number(settings.opening_cash || 0),
-      opening_receivables: Number(settings.opening_receivables || 0),
-      opening_payables: Number(settings.opening_payables || 0),
-      opening_equity: Number(settings.opening_equity || 0),
-    }).eq("id", 1);
-    setSaving(false);
-    if (error) toast({ title: "No se pudieron guardar los saldos iniciales", description: error.message, variant: "destructive" });
-    else toast({ title: "Saldos iniciales guardados" });
-  };
 
   const saveIncome = async () => {
     if (!incomeForm.concept.trim() || Number(incomeForm.amount) <= 0 || !incomeForm.income_date) {
@@ -1009,20 +998,16 @@ export function FinancePage() {
             <Card>
               <CardHeader><CardTitle>Balance de gestión al {to}</CardTitle></CardHeader>
               <CardContent className="space-y-3">
-                {[["Efectivo estimado", report.cash], ["Cuentas por cobrar comerciales y préstamos", report.receivables], ["Inventario de materiales e insumos", report.stockValue], ["Activos estimados", report.cash + report.receivables + report.stockValue], ["Cuentas por pagar", report.payables], ["Capital inicial + resultado acumulado desde apertura", report.equity]].map(([label, value]) => <div key={String(label)} className="flex justify-between border-b pb-2 text-sm last:border-0"><span>{String(label)}</span><strong>{currency(Number(value))}</strong></div>)}
-              </CardContent>
-            </Card>
-            <Card>
-              <CardHeader><CardTitle>Saldos de apertura</CardTitle></CardHeader>
-              <CardContent className="grid gap-3 sm:grid-cols-2">
-                {!settings ? <p className="text-sm text-muted-foreground">No existe la fila de finance_settings con id 1.</p> : <>
-                  <label className="space-y-1.5 text-sm">Fecha de apertura<Input type="date" value={settings.opening_date || ""} onChange={(e) => setSettings({ ...settings, opening_date: e.target.value })} /></label>
-                  <label className="space-y-1.5 text-sm">Efectivo inicial<Input type="number" step="0.01" value={settings.opening_cash} onChange={(e) => setSettings({ ...settings, opening_cash: e.target.value })} /></label>
-                  <label className="space-y-1.5 text-sm">Cuentas por cobrar comerciales<Input type="number" step="0.01" value={settings.opening_receivables} onChange={(e) => setSettings({ ...settings, opening_receivables: e.target.value })} /></label>
-                  <label className="space-y-1.5 text-sm">Cuentas por pagar iniciales<Input type="number" step="0.01" value={settings.opening_payables} onChange={(e) => setSettings({ ...settings, opening_payables: e.target.value })} /></label>
-                  <label className="space-y-1.5 text-sm">Capital inicial<Input type="number" step="0.01" value={settings.opening_equity} onChange={(e) => setSettings({ ...settings, opening_equity: e.target.value })} /></label>
-                  <div className="flex items-end justify-end"><Button onClick={saveOpening} disabled={saving}>{saving ? "Guardando..." : "Guardar saldos"}</Button></div>
-                </>}
+                {[
+                  ["Efectivo estimado", report.cash],
+                  ["Cuentas por cobrar comerciales", report.commercialReceivables],
+                  ["Valor prestado pendiente de cobro", report.loanReceivables],
+                  ["Cuentas por cobrar comerciales y préstamos", report.receivables],
+                  ["Inventario de materiales e insumos", report.stockValue],
+                  ["Activos estimados", report.cash + report.receivables + report.stockValue],
+                  ["Cuentas por pagar", report.payables],
+                  ["Capital inicial + resultado acumulado desde apertura", report.equity],
+                ].map(([label, value]) => <div key={String(label)} className="flex justify-between gap-4 border-b pb-2 text-sm last:border-0"><span>{String(label)}</span><strong className="whitespace-nowrap">{currency(Number(value))}</strong></div>)}
               </CardContent>
             </Card>
           </div>

@@ -1,5 +1,6 @@
 import React, { useEffect, useState } from "react";
-import { Switch, Route } from "wouter";
+import { Switch, Route, useLocation } from "wouter";
+import { Search } from "lucide-react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
@@ -126,9 +127,35 @@ function Router() {
   );
 }
 
+const searchRoutes = [
+  ["Dashboard", "/"],
+  ["Tomas de inventario", "/inventario/tomas"],
+  ["Stock de jabones", "/inventario/jabones"],
+  ["Materia prima", "/inventario/materia-prima"],
+  ["Insumos indirectos", "/inventario/insumos"],
+  ["Utensilios", "/inventario/utensilios"],
+  ["Calculadora y recetas", "/produccion/calculadora"],
+  ["Recetas guardadas", "/produccion/recetas"],
+  ["Producción", "/produccion/lotes"],
+  ["Facturación", "/ventas/facturacion"],
+  ["Cobros pendientes", "/ventas/cobros"],
+  ["Compras", "/ventas/compras"],
+  ["Gastos", "/ventas/gastos"],
+  ["Prestado", "/ventas/prestado"],
+  ["Finanzas", "/ventas/finanzas"],
+  ["Pedidos web", "/comercial/pedidos-web"],
+  ["Reservaciones", "/comercial/reservaciones"],
+  ["Pedidos a crear", "/comercial/pedidos-crear"],
+  ["Venta y promoción", "/comercial/promocion"],
+  ["Productos web", "/administracion/productos-web"],
+  ["Configuración web", "/administracion/configuracion-web"],
+] as const;
+
 export default function App() {
   const [authed, setAuthed] = useState(() => localStorage.getItem("admon-auth") === "true");
   const [ready, setReady] = useState(!localStorage.getItem("admon-auth"));
+  const [, navigate] = useLocation();
+  const [globalSearch, setGlobalSearch] = useState("");
 
   useEffect(() => {
     if (!authed) {
@@ -183,6 +210,36 @@ export default function App() {
               <div className="flex flex-col flex-1 overflow-hidden">
                 <header className="flex items-center justify-between gap-4 px-4 py-3 border-b bg-background z-50">
                   <span className="font-semibold">Fragancia y Miel</span>
+                  <div className="relative max-w-sm flex-1">
+                    <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+                    <input
+                      value={globalSearch}
+                      onChange={(event) => setGlobalSearch(event.target.value)}
+                      onKeyDown={(event) => {
+                        if (event.key === "Enter") {
+                          const match = searchRoutes.find(([title]) => title.toLowerCase().includes(globalSearch.trim().toLowerCase()));
+                          if (match) { navigate(match[1]); setGlobalSearch(""); }
+                        }
+                      }}
+                      placeholder="Buscar una sección..."
+                      className="h-9 w-full rounded-md border border-input bg-background pl-9 pr-3 text-sm outline-none focus:ring-2 focus:ring-ring"
+                    />
+                    {globalSearch.trim() && (
+                      <div className="absolute right-0 top-11 w-full rounded-md border bg-popover p-1 shadow-lg">
+                        {searchRoutes.filter(([title]) => title.toLowerCase().includes(globalSearch.trim().toLowerCase())).slice(0, 8).map(([title, url]) => (
+                          <button
+                            key={url}
+                            type="button"
+                            className="block w-full rounded px-3 py-2 text-left text-sm hover:bg-accent"
+                            onMouseDown={(event) => event.preventDefault()}
+                            onClick={() => { navigate(url); setGlobalSearch(""); }}
+                          >
+                            {title}
+                          </button>
+                        ))}
+                      </div>
+                    )}
+                  </div>
                   <div className="flex items-center gap-2"><ThemeToggle /><SidebarTrigger /></div>
                 </header>
                 <main className="flex-1 overflow-auto"><Router /></main>

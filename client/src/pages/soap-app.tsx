@@ -1,5 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ExternalLink } from "lucide-react";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -45,6 +46,7 @@ export function DataPage({
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<any | null>(null);
   const [form, setForm] = useState<Record<string, any>>({});
+  const [search, setSearch] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -122,6 +124,11 @@ export function DataPage({
   };
 
   const visibleFields = useMemo(() => fields, [fields]);
+  const filteredRows = useMemo(() => {
+    const query = search.trim().toLowerCase();
+    if (!query) return rows;
+    return rows.filter((row) => visibleFields.some((field) => String(row[field.name] ?? "").toLowerCase().includes(query)));
+  }, [rows, search, visibleFields]);
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -172,10 +179,14 @@ export function DataPage({
         )}
       </div>
 
+      <div className="max-w-sm">
+        <Input value={search} onChange={(event) => setSearch(event.target.value)} placeholder={`Buscar en ${title.toLowerCase()}...`} />
+      </div>
+
       <Card>
-        <CardHeader><CardTitle>{loading ? "Cargando..." : `${rows.length} registro(s)`}</CardTitle></CardHeader>
+        <CardHeader><CardTitle>{loading ? "Cargando..." : `${filteredRows.length} registro(s)`}</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
-          {rows.length === 0 && !loading ? (
+          {filteredRows.length === 0 && !loading ? (
             <p className="text-sm text-muted-foreground py-8 text-center">No hay registros.</p>
           ) : (
             <table className="w-full text-sm">
@@ -188,7 +199,7 @@ export function DataPage({
                 </tr>
               </thead>
               <tbody>
-                {rows.map((row) => (
+                {filteredRows.map((row) => (
                   <tr key={row.id} className="border-b last:border-0">
                     {visibleFields.map((field) => (
                       <td key={field.name} className="py-3 px-2 whitespace-nowrap">
@@ -227,6 +238,7 @@ export function DataPage({
 
 export function DashboardPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [financial, setFinancial] = useState({ sales: [] as any[], expenses: [] as any[], purchases: [] as any[], loans: [] as any[], repayments: [] as any[] });
   useEffect(() => {
     Promise.all([
       "materials", "indirects", "utensils", "batches", "sales", "web_orders", "expenses",
@@ -236,7 +248,48 @@ export function DashboardPage() {
       const { count } = await request;
       return [table, count || 0] as const;
     })).then((entries) => setCounts(Object.fromEntries(entries)));
+    Promise.all([
+      supabase.from("sales").select("invoice_date,total,payment_status").eq("status","issued").order("invoice_date"),
+      supabase.from("expenses").select("expense_date,amount"),
+      supabase.from("purchases").select("purchase_date,total"),
+      supabase.from("business_loans").select("id,principal,loan_date"),
+      supabase.from("business_loan_repayments").select("business_loan_id,amount,payment_date"),
+    ]).then(([sales, expenses, purchases, loans, repayments]) => setFinancial({
+      sales: sales.data || [],
+      expenses: expenses.data || [],
+      purchases: purchases.data || [],
+      loans: loans.data || [],
+      repayments: repayments.data || [],
+    }));
   }, []);
+
+  const salesTotal = financial.sales.reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const expensesTotal = financial.expenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const purchasesTotal = financial.purchases.reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const loanOutstanding = financial.loans.reduce((sum, loan) => {
+    const repaid = financial.repayments.filter((item) => item.business_loan_id === loan.id).reduce((total, item) => total + Number(item.amount || 0), 0);
+    return sum + Math.max(Number(loan.principal || 0) - repaid, 0);
+  }, 0);
+  const monthlyMap: Record<string, { month: string; ventas: number; gastos: number; compras: number }> = {};
+  const months = Array.from({ length: 6 }, (_, index) => {
+    const date = new Date();
+    date.setDate(1);
+    date.setMonth(date.getMonth() - (5 - index));
+    return date.toISOString().slice(0, 7);
+  });
+  months.forEach((month) => { monthlyMap[month] = { month, ventas: 0, gastos: 0, compras: 0 }; });
+  financial.sales.forEach((item) => { const month = item.invoice_date?.slice(0, 7); if (monthlyMap[month]) monthlyMap[month].ventas += Number(item.total || 0); });
+  financial.expenses.forEach((item) => { const month = item.expense_date?.slice(0, 7); if (monthlyMap[month]) monthlyMap[month].gastos += Number(item.amount || 0); });
+  financial.purchases.forEach((item) => { const month = item.purchase_date?.slice(0, 7); if (monthlyMap[month]) monthlyMap[month].compras += Number(item.total || 0); });
+  const monthlyData = months.map((month) => monthlyMap[month]);
+  const paid = financial.sales.filter((item) => item.payment_status === "paid").reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const pending = financial.sales.filter((item) => item.payment_status === "pending").reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const lost = financial.sales.filter((item) => item.payment_status === "lost").reduce((sum, item) => sum + Number(item.total || 0), 0);
+  const paymentData = [
+    { name: "Pagadas", value: paid, color: "#16a34a" },
+    { name: "Pendientes", value: pending, color: "#d97706" },
+    { name: "Incobrables", value: lost, color: "#dc2626" },
+  ];
 
   const cards = [
     ["Materias primas", counts.materials, "Materias primas"],
@@ -249,11 +302,53 @@ export function DashboardPage() {
   ];
   return (
     <div className="p-4 md:p-6 space-y-6">
-      <div><h1 className="text-2xl font-bold">Dashboard</h1><p className="text-muted-foreground text-sm">Resumen operativo de producción y ventas</p></div>
+      <div><h1 className="text-2xl font-bold">Dashboard</h1><p className="text-muted-foreground text-sm">Resumen operativo y financiero de producción y ventas</p></div>
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map(([title, count, subtitle]) => (
           <Card key={String(title)}><CardHeader><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader><CardContent><div className="text-3xl font-bold">{String(count)}</div><p className="text-xs text-muted-foreground mt-1">{String(subtitle)}</p></CardContent></Card>
         ))}
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          ["Ventas totales", salesTotal],
+          ["Gastos", expensesTotal],
+          ["Compras", purchasesTotal],
+          ["Valor prestado pendiente", loanOutstanding],
+        ].map(([title, value]) => (
+          <Card key={String(title)}><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader><CardContent><p className="text-2xl font-bold">{money(value)}</p></CardContent></Card>
+        ))}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader><CardTitle>Ventas, gastos y compras últimos 6 meses</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <BarChart data={monthlyData}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="month" />
+                <YAxis />
+                <Tooltip formatter={(value) => money(value)} />
+                <Bar dataKey="ventas" name="Ventas" fill="#d97706" />
+                <Bar dataKey="gastos" name="Gastos" fill="#dc2626" />
+                <Bar dataKey="compras" name="Compras" fill="#2563eb" />
+              </BarChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Estado de ventas</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie data={paymentData} dataKey="value" nameKey="name" innerRadius={55} outerRadius={85} paddingAngle={3}>
+                  {paymentData.map((item) => <Cell key={item.name} fill={item.color} />)}
+                </Pie>
+                <Tooltip formatter={(value) => money(value)} />
+              </PieChart>
+            </ResponsiveContainer>
+            <div className="grid gap-1 text-sm">{paymentData.map((item) => <div key={item.name} className="flex justify-between"><span>{item.name}</span><strong>{money(item.value)}</strong></div>)}</div>
+          </CardContent>
+        </Card>
       </div>
     </div>
   );
