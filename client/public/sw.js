@@ -1,8 +1,9 @@
-const CACHE_NAME = 'admon-pwa-v3';
+const CACHE_NAME = 'admon-pwa-v4';
 const PRECACHE_URLS = [
   '/',
   '/index.html',
   '/manifest.webmanifest',
+  '/1.jpeg',
   '/vsr.png',
   '/favicon.png'
 ];

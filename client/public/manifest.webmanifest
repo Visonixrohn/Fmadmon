@@ -9,9 +9,9 @@
   "description": "Aplicación de gestión de Fragancia y miel.",
   "icons": [
     {
-      "src": "/vsr.png",
-      "sizes": "2688x2688",
-      "type": "image/png",
+      "src": "/1.jpeg",
+      "sizes": "1254x1254",
+      "type": "image/jpeg",
       "purpose": "any maskable"
     }
   ]
