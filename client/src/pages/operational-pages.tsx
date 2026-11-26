@@ -1,0 +1,1053 @@
+import { useEffect, useMemo, useState } from "react";
+import type { ReactNode } from "react";
+import { supabase } from "@/lib/supabase";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
+import { useToast } from "@/hooks/use-toast";
+import {
+  Dialog, DialogContent, DialogHeader, DialogTitle,
+} from "@/components/ui/dialog";
+import {
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+} from "@/components/ui/select";
+
+const currency = (value: number | string | null | undefined) =>
+  new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
+
+const today = () => new Date().toISOString().slice(0, 10);
+const paymentMethods = ["cash", "transfer", "card", "other"] as const;
+const paymentMethodLabels: Record<string, string> = {
+  cash: "Efectivo", transfer: "Transferencia", card: "Tarjeta", other: "Otro",
+};
+
+export type BatchStock = {
+  id: string;
+  recipe_id: string;
+  recipe_name: string;
+  code: string;
+  quantity: number;
+  inventory_adjustment: number;
+  batch_date: string;
+  created_at: string;
+  total_cost: number;
+  unit_cost: number;
+};
+
+export async function loadBatchStock() {
+  const [batchesResult, linksResult, ordersResult, reservationsResult, salesResult] = await Promise.all([
+    supabase.from("batches").select("id,recipe_id,recipe_name,code,quantity,inventory_adjustment,batch_date,created_at,total_cost,unit_cost").order("batch_date").order("created_at").order("id"),
+    supabase.from("web_product_batches").select("web_product_id,batch_id"),
+    supabase.from("web_orders").select("status,web_order_items(batch_id,quantity)"),
+    supabase.from("manual_reservations").select("status,batch_allocations").eq("status", "active"),
+    supabase.from("sales").select("status,sale_items(recipe_id,quantity)").eq("status", "issued"),
+  ]);
+  const error = batchesResult.error || linksResult.error || ordersResult.error || reservationsResult.error || salesResult.error;
+  if (error) return { error, batches: [] as BatchStock[], links: [] as any[], availableByBatch: new Map<string, number>(), countedByBatch: new Map<string, number>() };
+
+  const batches = (batchesResult.data || []) as BatchStock[];
+  const links = linksResult.data || [];
+  const reserved = new Map<string, number>();
+  const addReserved = (id: string | null, quantity: number) => {
+    if (id) reserved.set(id, (reserved.get(id) || 0) + Number(quantity || 0));
+  };
+  (ordersResult.data || []).forEach((order: any) => {
+    if (order.status === "confirmed") {
+      (order.web_order_items || []).forEach((item: any) => addReserved(item.batch_id, item.quantity));
+    }
+  });
+  (reservationsResult.data || []).forEach((reservation: any) => {
+    (reservation.batch_allocations || []).forEach((allocation: any) => addReserved(allocation.batch_id, allocation.quantity));
+  });
+
+  const soldByRecipe = new Map<string, number>();
+  (salesResult.data || []).forEach((sale: any) => {
+    (sale.sale_items || []).forEach((item: any) => {
+      soldByRecipe.set(item.recipe_id, (soldByRecipe.get(item.recipe_id) || 0) + Number(item.quantity || 0));
+    });
+  });
+
+  const availableByBatch = new Map<string, number>();
+  const countedByBatch = new Map<string, number>();
+  const grouped = new Map<string, BatchStock[]>();
+  batches.forEach((batch) => {
+    const group = grouped.get(batch.recipe_id) || [];
+    group.push(batch);
+    grouped.set(batch.recipe_id, group);
+  });
+  grouped.forEach((recipeBatches, recipeId) => {
+    let previousFreeStock = 0;
+    const totalSold = soldByRecipe.get(recipeId) || 0;
+    recipeBatches.forEach((batch) => {
+      const base = Number(batch.quantity) + Number(batch.inventory_adjustment || 0);
+      const reservedQuantity = reserved.get(batch.id) || 0;
+      const freeBeforeSales = Math.max(base - reservedQuantity, 0);
+      const soldHere = Math.min(freeBeforeSales, Math.max(totalSold - previousFreeStock, 0));
+      availableByBatch.set(batch.id, Math.max(freeBeforeSales - soldHere, 0));
+      countedByBatch.set(batch.id, Math.max(base - soldHere, 0));
+      previousFreeStock += freeBeforeSales;
+    });
+  });
+  return { error: null, batches, links, availableByBatch, countedByBatch };
+}
+
+function PageTitle({ title, description, children }: { title: string; description: string; children?: ReactNode }) {
+  return (
+    <div className="flex flex-wrap items-start justify-between gap-4">
+      <div>
+        <h1 className="text-2xl font-bold">{title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+      </div>
+      {children}
+    </div>
+  );
+}
+
+export function PromotionCalendarPage() {
+  const { toast } = useToast();
+  const [month, setMonth] = useState(() => {
+    const now = new Date();
+    return new Date(now.getFullYear(), now.getMonth(), 1);
+  });
+  const [events, setEvents] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<any>(null);
+  const [form, setForm] = useState({ event_date: today(), activity: "", resources: "", objective: "" });
+
+  const monthStart = new Date(month.getFullYear(), month.getMonth(), 1);
+  const monthEnd = new Date(month.getFullYear(), month.getMonth() + 1, 0);
+  const monthKey = `${month.getFullYear()}-${String(month.getMonth() + 1).padStart(2, "0")}`;
+  const firstDayOffset = (monthStart.getDay() + 6) % 7;
+  const days = Array.from({ length: firstDayOffset + monthEnd.getDate() }, (_, index) =>
+    index < firstDayOffset ? null : index - firstDayOffset + 1,
+  );
+
+  const load = async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("promotion_events")
+      .select("*")
+      .gte("event_date", `${monthKey}-01`)
+      .lte("event_date", `${monthKey}-${String(monthEnd.getDate()).padStart(2, "0")}`)
+      .order("event_date", { ascending: true });
+    if (error) toast({ title: "No se pudo cargar el calendario", description: error.message, variant: "destructive" });
+    else setEvents(data || []);
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, [monthKey]);
+
+  const openNew = (date: string) => {
+    setEditing(null);
+    setForm({ event_date: date, activity: "", resources: "", objective: "" });
+    setDialogOpen(true);
+  };
+
+  const openEdit = (event: any) => {
+    setEditing(event);
+    setForm({
+      event_date: event.event_date,
+      activity: event.activity,
+      resources: event.resources || "",
+      objective: event.objective || "",
+    });
+    setDialogOpen(true);
+  };
+
+  const save = async () => {
+    if (!form.activity.trim()) {
+      toast({ title: "Escribe el nombre de la actividad", variant: "destructive" });
+      return;
+    }
+    const result = editing
+      ? await supabase.from("promotion_events").update(form).eq("id", editing.id)
+      : await supabase.from("promotion_events").insert(form);
+    if (result.error) {
+      toast({ title: "No se pudo guardar el evento", description: result.error.message, variant: "destructive" });
+      return;
+    }
+    setDialogOpen(false);
+    toast({ title: editing ? "Evento actualizado" : "Evento creado" });
+    await load();
+  };
+
+  const remove = async (event: any) => {
+    if (!confirm(`¿Eliminar "${event.activity}"?`)) return;
+    const { error } = await supabase.from("promotion_events").delete().eq("id", event.id);
+    if (error) toast({ title: "No se pudo eliminar", description: error.message, variant: "destructive" });
+    else await load();
+  };
+
+  const eventsForDay = (day: number) => events.filter((event) => event.event_date === `${monthKey}-${String(day).padStart(2, "0")}`);
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Venta y promoción" description="Calendario de eventos, recursos y objetivos comerciales.">
+        <Button onClick={() => openNew(today())}>Nuevo evento</Button>
+      </PageTitle>
+      <Card>
+        <CardHeader className="flex flex-row items-center justify-between gap-3 space-y-0">
+          <Button variant="outline" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() - 1, 1))}>Anterior</Button>
+          <CardTitle className="capitalize">
+            {new Intl.DateTimeFormat("es-HN", { month: "long", year: "numeric" }).format(month)}
+          </CardTitle>
+          <Button variant="outline" onClick={() => setMonth(new Date(month.getFullYear(), month.getMonth() + 1, 1))}>Siguiente</Button>
+        </CardHeader>
+        <CardContent>
+          <div className="grid grid-cols-7 border-l border-t">
+            {["Lun", "Mar", "Mié", "Jue", "Vie", "Sáb", "Dom"].map((day) => (
+              <div key={day} className="border-b border-r bg-muted/50 p-2 text-center text-xs font-semibold">{day}</div>
+            ))}
+            {days.map((day, index) => (
+              <div key={index} className="min-h-28 border-b border-r p-1.5 sm:min-h-32">
+                {day && (
+                  <>
+                    <button className="mb-1 flex h-7 w-7 items-center justify-center rounded-full text-sm hover:bg-accent" onClick={() => openNew(`${monthKey}-${String(day).padStart(2, "0")}`)}>{day}</button>
+                    <div className="space-y-1">
+                      {eventsForDay(day).map((event) => (
+                        <div key={event.id} className="group rounded bg-primary/10 px-1.5 py-1 text-xs">
+                          <button className="w-full truncate text-left font-medium" onClick={() => openEdit(event)} title={event.activity}>{event.activity}</button>
+                          <button className="hidden text-[10px] text-destructive group-hover:block" onClick={() => remove(event)}>Eliminar</button>
+                        </div>
+                      ))}
+                    </div>
+                  </>
+                )}
+              </div>
+            ))}
+          </div>
+          {loading && <p className="pt-3 text-center text-xs text-muted-foreground">Actualizando calendario...</p>}
+        </CardContent>
+      </Card>
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{editing ? "Editar evento" : "Agregar evento"}</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <label className="block space-y-1.5 text-sm">Fecha<Input type="date" value={form.event_date} onChange={(e) => setForm({ ...form, event_date: e.target.value })} /></label>
+            <label className="block space-y-1.5 text-sm">Actividad<Input value={form.activity} onChange={(e) => setForm({ ...form, activity: e.target.value })} /></label>
+            <label className="block space-y-1.5 text-sm">Recursos<Textarea value={form.resources} onChange={(e) => setForm({ ...form, resources: e.target.value })} /></label>
+            <label className="block space-y-1.5 text-sm">Objetivo<Textarea value={form.objective} onChange={(e) => setForm({ ...form, objective: e.target.value })} /></label>
+            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button><Button onClick={save}>Guardar</Button></div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export function WebOrdersPage() {
+  const { toast } = useToast();
+  const [orders, setOrders] = useState<any[]>([]);
+  const [statusFilter, setStatusFilter] = useState("all");
+  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentStatus, setPaymentStatus] = useState("paid");
+  const [loading, setLoading] = useState(true);
+  const [workingId, setWorkingId] = useState<string | null>(null);
+
+  const load = async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("web_orders")
+      .select("*, web_order_items(*)")
+      .order("created_at", { ascending: false });
+    if (error) toast({ title: "No se pudieron cargar los pedidos", description: error.message, variant: "destructive" });
+    else setOrders(data || []);
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const updateStatus = async (order: any, status: "confirmed" | "cancelled") => {
+    setWorkingId(order.id);
+    const { error } = await supabase.rpc("manage_web_order", { p_order_id: order.id, p_status: status });
+    setWorkingId(null);
+    if (error) toast({ title: "No se pudo actualizar el pedido", description: error.message, variant: "destructive" });
+    else {
+      toast({ title: status === "confirmed" ? "Pedido reservado; el stock quedó apartado" : "Pedido cancelado" });
+      await load();
+    }
+  };
+
+  const complete = async (order: any) => {
+    setWorkingId(order.id);
+    const { error } = await supabase.rpc("complete_web_order", {
+      p_order_id: order.id,
+      p_payment_method: paymentMethod,
+      p_payment_status: paymentStatus,
+    });
+    setWorkingId(null);
+    if (error) toast({ title: "No se pudo entregar el pedido", description: error.message, variant: "destructive" });
+    else {
+      toast({ title: "Pedido entregado y facturado" });
+      await load();
+    }
+  };
+
+  const visible = statusFilter === "all" ? orders : orders.filter((order) => order.status === statusFilter);
+  const statusNames: Record<string, string> = { pending: "Pendiente", confirmed: "Reservado", cancelled: "Cancelado", completed: "Entregado" };
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Pedidos web" description="Gestiona, reserva y entrega las órdenes recibidas desde la tienda.">
+        <Button variant="outline" onClick={load} disabled={loading}>Actualizar</Button>
+      </PageTitle>
+      <Card>
+        <CardContent className="flex flex-wrap items-end gap-4 pt-6">
+          <label className="min-w-44 space-y-1.5 text-sm">Filtrar por estado
+            <Select value={statusFilter} onValueChange={setStatusFilter}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="all">Todos</SelectItem>
+                <SelectItem value="pending">Pendientes</SelectItem>
+                <SelectItem value="confirmed">Reservados</SelectItem>
+                <SelectItem value="completed">Entregados</SelectItem>
+                <SelectItem value="cancelled">Cancelados</SelectItem>
+              </SelectContent>
+            </Select>
+          </label>
+          <label className="min-w-44 space-y-1.5 text-sm">Método al entregar
+            <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent>
+            </Select>
+          </label>
+          <label className="min-w-44 space-y-1.5 text-sm">Cobro al entregar
+            <Select value={paymentStatus} onValueChange={setPaymentStatus}>
+              <SelectTrigger><SelectValue /></SelectTrigger>
+              <SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent>
+            </Select>
+          </label>
+          <span className="pb-2 text-sm text-muted-foreground">{visible.length} pedido(s)</span>
+        </CardContent>
+      </Card>
+      {loading ? <p className="py-10 text-center text-muted-foreground">Cargando pedidos...</p> : visible.length === 0 ? (
+        <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">No hay pedidos con este estado.</CardContent></Card>
+      ) : (
+        <div className="space-y-4">
+          {visible.map((order) => (
+            <Card key={order.id}>
+              <CardContent className="space-y-4 pt-6">
+                <div className="flex flex-wrap items-start justify-between gap-3">
+                  <div>
+                    <h2 className="font-semibold">{order.order_number} · {order.customer_name}</h2>
+                    <p className="text-sm text-muted-foreground">{order.customer_phone}{order.customer_email ? ` · ${order.customer_email}` : ""}</p>
+                    {order.delivery_address && <p className="text-sm text-muted-foreground">{order.delivery_address}</p>}
+                    <p className="mt-1 text-xs text-muted-foreground">{new Date(order.created_at).toLocaleString("es-HN")}</p>
+                  </div>
+                  <div className="text-right">
+                    <span className="rounded-full bg-muted px-3 py-1 text-xs font-medium">{statusNames[order.status] || order.status}</span>
+                    <p className="mt-2 text-lg font-bold">{currency(order.total)}</p>
+                  </div>
+                </div>
+                <div className="space-y-1 border-t pt-3">
+                  {(order.web_order_items || []).map((item: any) => (
+                    <div key={item.id} className="flex justify-between gap-4 text-sm">
+                      <span>{item.product_name} × {item.quantity}</span><span>{currency(item.line_total)}</span>
+                    </div>
+                  ))}
+                </div>
+                {["pending", "confirmed"].includes(order.status) && (
+                  <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
+                    {order.status === "pending" && <Button variant="secondary" disabled={workingId === order.id} onClick={() => updateStatus(order, "confirmed")}>{workingId === order.id ? "Procesando..." : "Reservar stock"}</Button>}
+                    {order.status === "confirmed" && <Button disabled={workingId === order.id} onClick={() => complete(order)}>{workingId === order.id ? "Procesando..." : "Entregar y facturar"}</Button>}
+                    <Button variant="destructive" disabled={workingId === order.id} onClick={() => updateStatus(order, "cancelled")}>Cancelar</Button>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+type Recipe = {
+  id: string;
+  name: string;
+  batch_size: number;
+  soap_weight: number;
+  margin: number;
+  price_detail: number | null;
+  price_wholesale: number | null;
+  price_event: number | null;
+};
+type InventoryChoice = { id: string; name: string; unit_cost?: number; unit?: string; measure_unit?: string; consumption_per_soap?: number; cost?: number; useful_life?: number };
+type RecipeLine = { itemId: string; quantity: string };
+
+export function RecipeManagementPage() {
+  const { toast } = useToast();
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [materials, setMaterials] = useState<InventoryChoice[]>([]);
+  const [indirects, setIndirects] = useState<InventoryChoice[]>([]);
+  const [utensils, setUtensils] = useState<InventoryChoice[]>([]);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<Recipe | null>(null);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [name, setName] = useState("");
+  const [batchSize, setBatchSize] = useState("1");
+  const [soapWeight, setSoapWeight] = useState("100");
+  const [targetMargin, setTargetMargin] = useState("100");
+  const [detailPrice, setDetailPrice] = useState("");
+  const [wholesalePrice, setWholesalePrice] = useState("");
+  const [eventPrice, setEventPrice] = useState("");
+  const [materialLines, setMaterialLines] = useState<RecipeLine[]>([]);
+  const [indirectIds, setIndirectIds] = useState<string[]>([]);
+  const [utensilIds, setUtensilIds] = useState<string[]>([]);
+
+  const load = async () => {
+    setLoading(true);
+    const [recipesResult, materialsResult, indirectsResult, utensilsResult] = await Promise.all([
+      supabase.from("recipes").select("*").order("name"),
+      supabase.from("materials").select("id,name,unit,unit_cost,initial_stock,purchased,used").order("name"),
+      supabase.from("indirects").select("id,name,measure_unit,unit_cost,consumption_per_soap,stock").order("name"),
+      supabase.from("utensils").select("id,name,cost,useful_life,stock").order("name"),
+    ]);
+    const error = recipesResult.error || materialsResult.error || indirectsResult.error || utensilsResult.error;
+    if (error) toast({ title: "No se pudieron cargar las recetas o inventarios", description: error.message, variant: "destructive" });
+    else {
+      setRecipes(recipesResult.data || []);
+      setMaterials(materialsResult.data || []);
+      setIndirects(indirectsResult.data || []);
+      setUtensils(utensilsResult.data || []);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const calculated = useMemo(() => {
+    const ingredientCost = materialLines.reduce((sum, line) => {
+      const item = materials.find((material) => material.id === line.itemId);
+      return sum + Number(line.quantity || 0) * Number(item?.unit_cost || 0);
+    }, 0);
+    const indirectCost = indirectIds.reduce((sum, id) => {
+      const item = indirects.find((entry) => entry.id === id);
+      return sum + Number(item?.unit_cost || 0) * Number(item?.consumption_per_soap || 0);
+    }, 0);
+    const utensilCost = utensilIds.reduce((sum, id) => {
+      const item = utensils.find((entry) => entry.id === id);
+      return sum + (Number(item?.cost || 0) / Math.max(Number(item?.useful_life || 0), 1));
+    }, 0);
+    return { unit: ingredientCost + indirectCost + utensilCost, batch: (ingredientCost + indirectCost + utensilCost) * Number(batchSize || 0) };
+  }, [materialLines, materials, indirectIds, indirects, utensilIds, utensils, batchSize]);
+
+  const reset = () => {
+    setEditing(null); setName(""); setBatchSize("1"); setSoapWeight("100"); setTargetMargin("100");
+    setDetailPrice(""); setWholesalePrice(""); setEventPrice("");
+    setMaterialLines([{ itemId: "", quantity: "" }]); setIndirectIds([]); setUtensilIds([]);
+  };
+
+  const openNew = () => { reset(); setOpen(true); };
+
+  const openEdit = async (recipe: Recipe, duplicate = false) => {
+    const [items, recipeIndirects, recipeUtensils] = await Promise.all([
+      supabase.from("recipe_items").select("material_id,quantity").eq("recipe_id", recipe.id),
+      supabase.from("recipe_indirects").select("indirect_id").eq("recipe_id", recipe.id),
+      supabase.from("recipe_utensils").select("utensil_id").eq("recipe_id", recipe.id),
+    ]);
+    const error = items.error || recipeIndirects.error || recipeUtensils.error;
+    if (error) {
+      toast({ title: "No se pudo abrir la receta", description: error.message, variant: "destructive" });
+      return;
+    }
+    setEditing(duplicate ? null : recipe); setName(duplicate ? `${recipe.name} (copia)` : recipe.name); setBatchSize(String(recipe.batch_size)); setSoapWeight(String(recipe.soap_weight));
+    setTargetMargin(String(recipe.margin)); setDetailPrice(recipe.price_detail === null ? "" : String(recipe.price_detail));
+    setWholesalePrice(recipe.price_wholesale === null ? "" : String(recipe.price_wholesale));
+    setEventPrice(recipe.price_event === null ? "" : String(recipe.price_event));
+    setMaterialLines((items.data || []).map((item) => ({ itemId: item.material_id, quantity: String(item.quantity) })));
+    setIndirectIds((recipeIndirects.data || []).map((item) => item.indirect_id));
+    setUtensilIds((recipeUtensils.data || []).map((item) => item.utensil_id));
+    setOpen(true);
+  };
+
+  const save = async () => {
+    if (!name.trim() || Number(batchSize) <= 0 || Number(soapWeight) <= 0 || !materialLines.some((line) => line.itemId && Number(line.quantity) > 0)) {
+      toast({ title: "Completa nombre, tamaño, peso y al menos una materia prima", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    const { error } = await supabase.rpc("save_recipe", {
+      p_recipe_id: editing?.id ?? null,
+      p_name: name.trim(),
+      p_batch_size: Number(batchSize),
+      p_soap_weight: Number(soapWeight),
+      p_margin: Number(targetMargin || 0),
+      p_price_detail: detailPrice === "" ? null : Number(detailPrice),
+      p_price_wholesale: wholesalePrice === "" ? null : Number(wholesalePrice),
+      p_price_event: eventPrice === "" ? null : Number(eventPrice),
+      p_items: materialLines.filter((line) => line.itemId && Number(line.quantity) > 0).map((line) => ({ material_id: line.itemId, quantity: Number(line.quantity) })),
+      p_indirects: indirectIds.map((indirect_id) => ({ indirect_id })),
+      p_utensils: utensilIds.map((utensil_id) => ({ utensil_id })),
+    });
+    setSaving(false);
+    if (error) {
+      toast({ title: "No se pudo guardar la receta", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: editing ? "Receta actualizada" : "Receta guardada" });
+    setOpen(false);
+    await load();
+  };
+
+  const margin = (price: string) => Number(price) > 0 ? ((Number(price) - calculated.unit) / Number(price)) * 100 : null;
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Calculadora y recetas" description="Define consumo por jabón, calcula costos y configura precios de venta.">
+        <Button onClick={openNew}>Crear receta</Button>
+      </PageTitle>
+      <Card>
+        <CardHeader><CardTitle>Recetas guardadas</CardTitle></CardHeader>
+        <CardContent className="overflow-x-auto">
+          {loading ? <p className="text-sm text-muted-foreground">Cargando recetas...</p> : recipes.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">Aún no hay recetas.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left">{["Receta", "Lote base", "Peso por barra", "Detalle", "Mayorista", "Eventos", "Acciones"].map((column) => <th key={column} className="px-2 py-3">{column}</th>)}</tr></thead>
+              <tbody>{recipes.map((recipe) => (
+                <tr key={recipe.id} className="border-b last:border-0">
+                  <td className="px-2 py-3 font-medium">{recipe.name}</td><td className="px-2 py-3">{recipe.batch_size}</td><td className="px-2 py-3">{recipe.soap_weight} g</td>
+                  <td className="px-2 py-3">{currency(recipe.price_detail)}</td><td className="px-2 py-3">{currency(recipe.price_wholesale)}</td><td className="px-2 py-3">{currency(recipe.price_event)}</td>
+                  <td className="px-2 py-3"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => openEdit(recipe)}>Editar</Button><Button size="sm" variant="secondary" onClick={() => openEdit(recipe, true)}>Duplicar</Button></div></td>
+                </tr>
+              ))}</tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+      <Dialog open={open} onOpenChange={setOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>{editing ? "Editar receta" : "Crear receta"}</DialogTitle></DialogHeader>
+          <div className="space-y-6">
+            <div className="grid gap-4 sm:grid-cols-3">
+              <label className="space-y-1.5 text-sm sm:col-span-3">Nombre de la receta<Input value={name} onChange={(e) => setName(e.target.value)} /></label>
+              <label className="space-y-1.5 text-sm">Jabones por lote base<Input type="number" min="1" value={batchSize} onChange={(e) => setBatchSize(e.target.value)} /></label>
+              <label className="space-y-1.5 text-sm">Peso por jabón (g)<Input type="number" min="0.001" step="0.001" value={soapWeight} onChange={(e) => setSoapWeight(e.target.value)} /></label>
+              <label className="space-y-1.5 text-sm">Margen objetivo (%)<Input type="number" min="0" value={targetMargin} onChange={(e) => setTargetMargin(e.target.value)} /></label>
+            </div>
+            <section className="space-y-3">
+              <div className="flex items-center justify-between"><h3 className="font-semibold">Materias primas por jabón</h3><Button size="sm" variant="outline" onClick={() => setMaterialLines([...materialLines, { itemId: "", quantity: "" }])}>Agregar materia prima</Button></div>
+              {materialLines.map((line, index) => (
+                <div key={index} className="grid gap-2 sm:grid-cols-[1fr_150px_auto]">
+                  <Select value={line.itemId} onValueChange={(itemId) => setMaterialLines(materialLines.map((item, i) => i === index ? { ...item, itemId } : item))}>
+                    <SelectTrigger><SelectValue placeholder="Selecciona materia prima" /></SelectTrigger>
+                    <SelectContent>{materials.map((item) => <SelectItem key={item.id} value={item.id}>{item.name} ({item.unit})</SelectItem>)}</SelectContent>
+                  </Select>
+                  <Input type="number" min="0.001" step="0.001" placeholder="Cantidad por jabón" value={line.quantity} onChange={(e) => setMaterialLines(materialLines.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} />
+                  <Button size="sm" variant="ghost" onClick={() => setMaterialLines(materialLines.filter((_, i) => i !== index))}>Quitar</Button>
+                </div>
+              ))}
+            </section>
+            <section className="space-y-3">
+              <h3 className="font-semibold">Insumos indirectos</h3>
+              <div className="grid gap-2 sm:grid-cols-2">{indirects.map((item) => (
+                <label key={item.id} className="flex items-center gap-2 rounded border p-2 text-sm">
+                  <input type="checkbox" checked={indirectIds.includes(item.id)} onChange={(e) => setIndirectIds(e.target.checked ? [...indirectIds, item.id] : indirectIds.filter((id) => id !== item.id))} />
+                  <span>{item.name} · {item.consumption_per_soap} {item.measure_unit}/jabón</span>
+                </label>
+              ))}</div>
+            </section>
+            <section className="space-y-3">
+              <h3 className="font-semibold">Utensilios y depreciación por uso</h3>
+              <div className="grid gap-2 sm:grid-cols-2">{utensils.map((item) => (
+                <label key={item.id} className="flex items-center gap-2 rounded border p-2 text-sm">
+                  <input type="checkbox" checked={utensilIds.includes(item.id)} onChange={(e) => setUtensilIds(e.target.checked ? [...utensilIds, item.id] : utensilIds.filter((id) => id !== item.id))} />
+                  <span>{item.name} · {currency(Number(item.cost || 0) / Math.max(Number(item.useful_life || 0), 1))}/uso</span>
+                </label>
+              ))}</div>
+            </section>
+            <section className="space-y-3">
+              <h3 className="font-semibold">Costo y precios</h3>
+              <div className="grid gap-3 sm:grid-cols-2">
+                <Card><CardContent className="pt-4"><p className="text-sm text-muted-foreground">Costo por barra</p><p className="text-xl font-bold">{currency(calculated.unit)}</p></CardContent></Card>
+                <Card><CardContent className="pt-4"><p className="text-sm text-muted-foreground">Costo del lote base ({batchSize} barras)</p><p className="text-xl font-bold">{currency(calculated.batch)}</p></CardContent></Card>
+              </div>
+              <div className="grid gap-3 sm:grid-cols-3">
+                {[["Detalle", detailPrice, setDetailPrice], ["Mayorista", wholesalePrice, setWholesalePrice], ["Eventos", eventPrice, setEventPrice]].map(([label, price, setPrice]) => (
+                  <label key={String(label)} className="space-y-1.5 text-sm">{String(label)}
+                    <Input type="number" min="0" step="0.01" value={String(price)} onChange={(e) => (setPrice as (value: string) => void)(e.target.value)} />
+                    <span className="block text-xs text-muted-foreground">Ganancia: {currency(Number(price || 0) - calculated.unit)} · Margen bruto: {margin(String(price)) === null ? "—" : `${margin(String(price))?.toFixed(1)}%`}</span>
+                  </label>
+                ))}
+              </div>
+            </section>
+            <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button><Button disabled={saving} onClick={save}>{saving ? "Guardando..." : "Guardar receta"}</Button></div>
+          </div>
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
+
+export function ProductionPage() {
+  const { toast } = useToast();
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
+  const [productBatchLinks, setProductBatchLinks] = useState<any[]>([]);
+  const [batchRecipes, setBatchRecipes] = useState<any[]>([]);
+  const [batches, setBatches] = useState<any[]>([]);
+  const [recipeId, setRecipeId] = useState("");
+  const [webProductId, setWebProductId] = useState("none");
+  const [quantity, setQuantity] = useState("");
+  const [code, setCode] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    const [recipesResult, productsResult, linksResult, batchRecipesResult, batchesResult] = await Promise.all([
+      supabase.from("recipes").select("*").order("name"),
+      supabase.from("web_products").select("id,name,active").order("name"),
+      supabase.from("web_product_batches").select("web_product_id,batch_id"),
+      supabase.from("batches").select("id,recipe_id"),
+      supabase.from("batches").select("id,recipe_id,recipe_name,code,quantity,batch_date,total_cost,unit_cost").order("batch_date", { ascending: false }).limit(50),
+    ]);
+    const error = recipesResult.error || productsResult.error || linksResult.error || batchRecipesResult.error || batchesResult.error;
+    if (error) toast({ title: "No se pudo cargar la producción", description: error.message, variant: "destructive" });
+    else {
+      setRecipes(recipesResult.data || []);
+      setProducts(productsResult.data || []);
+      setProductBatchLinks(linksResult.data || []);
+      setBatchRecipes(batchRecipesResult.data || []);
+      setBatches(batchesResult.data || []);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const submit = async () => {
+    if (!recipeId || !code.trim() || Number(quantity) <= 0) {
+      toast({ title: "Selecciona receta e ingresa código y cantidad válidos", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    const { data, error } = await supabase.rpc("produce_batch", {
+      p_recipe_id: recipeId,
+      p_code: code.trim(),
+      p_quantity: Number(quantity),
+      p_web_product_id: webProductId === "none" ? null : webProductId,
+    });
+    setSaving(false);
+    if (error) {
+      toast({ title: "No se pudo registrar la producción", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Lote producido; los inventarios fueron actualizados", description: `Costo del lote: ${currency(data?.total_cost)}` });
+    setCode(""); setQuantity(""); setWebProductId("none");
+    await load();
+  };
+
+  const selectRecipe = (value: string) => {
+    setRecipeId(value);
+    setWebProductId("none");
+  };
+  const compatibleProducts = products.filter((product) => !productBatchLinks.some((link) => {
+    if (link.web_product_id !== product.id) return false;
+    const linkedBatch = batchRecipes.find((batch) => batch.id === link.batch_id);
+    return linkedBatch && linkedBatch.recipe_id !== recipeId;
+  }));
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Producción" description="Registra lotes; Supabase valida inventario y descuenta consumos dentro de una transacción." />
+      <Card>
+        <CardHeader><CardTitle>Registrar lote producido</CardTitle></CardHeader>
+        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+          <label className="space-y-1.5 text-sm">Receta
+            <Select value={recipeId} onValueChange={selectRecipe}><SelectTrigger><SelectValue placeholder="Selecciona receta" /></SelectTrigger><SelectContent>{recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>{recipe.name}</SelectItem>)}</SelectContent></Select>
+          </label>
+          <label className="space-y-1.5 text-sm">Código de lote<Input value={code} onChange={(e) => setCode(e.target.value)} placeholder="Ej. LOTE-2026-001" /></label>
+          <label className="space-y-1.5 text-sm">Jabones fabricados<Input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></label>
+          <label className="space-y-1.5 text-sm">Producto web que abastecer
+            <Select value={webProductId} onValueChange={setWebProductId}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">No vincular</SelectItem>{compatibleProducts.map((product) => <SelectItem key={product.id} value={product.id}>{product.name}{product.active ? "" : " (inactivo)"}</SelectItem>)}</SelectContent></Select>
+          </label>
+          <div className="sm:col-span-2 lg:col-span-4 flex justify-end"><Button disabled={saving || loading} onClick={submit}>{saving ? "Validando inventario..." : "Registrar producción"}</Button></div>
+        </CardContent>
+      </Card>
+      <Card>
+        <CardHeader><CardTitle>Lotes recientes</CardTitle></CardHeader>
+        <CardContent className="overflow-x-auto">
+          {loading ? <p className="text-sm text-muted-foreground">Cargando lotes...</p> : (
+            <table className="w-full text-sm">
+              <thead><tr className="border-b text-left">{["Fecha", "Lote", "Receta", "Unidades", "Costo total", "Costo/barra"].map((head) => <th key={head} className="px-2 py-3">{head}</th>)}</tr></thead>
+              <tbody>{batches.map((batch) => <tr key={batch.id} className="border-b last:border-0"><td className="px-2 py-3">{batch.batch_date}</td><td className="px-2 py-3">{batch.code}</td><td className="px-2 py-3">{batch.recipe_name}</td><td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{currency(batch.total_cost)}</td><td className="px-2 py-3">{currency(batch.unit_cost)}</td></tr>)}</tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+type CartLine = { recipe_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
+
+export function SalesPage() {
+  const { toast } = useToast();
+  const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [sales, setSales] = useState<any[]>([]);
+  const [customer, setCustomer] = useState("");
+  const [phone, setPhone] = useState("");
+  const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentStatus, setPaymentStatus] = useState("paid");
+  const [selectedRecipe, setSelectedRecipe] = useState("");
+  const [quantity, setQuantity] = useState("1");
+  const [priceType, setPriceType] = useState<CartLine["price_type"]>("detail");
+  const [cart, setCart] = useState<CartLine[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    const [recipeResult, salesResult] = await Promise.all([
+      supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
+      supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
+    ]);
+    const error = recipeResult.error || salesResult.error;
+    if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
+    else { setRecipes(recipeResult.data || []); setSales(salesResult.data || []); }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const priceFor = (recipeId: string, type: CartLine["price_type"]) => {
+    const recipe = recipes.find((item) => item.id === recipeId);
+    return Number(type === "detail" ? recipe?.price_detail : type === "wholesale" ? recipe?.price_wholesale : recipe?.price_event) || 0;
+  };
+  const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line.recipe_id, line.price_type), 0);
+
+  const addLine = () => {
+    if (!selectedRecipe || Number(quantity) <= 0 || !Number.isInteger(Number(quantity))) {
+      toast({ title: "Selecciona una receta y una cantidad válida", variant: "destructive" });
+      return;
+    }
+    if (!priceFor(selectedRecipe, priceType)) {
+      toast({ title: "Este nivel de precio no está configurado en la receta", variant: "destructive" });
+      return;
+    }
+    setCart([...cart, { recipe_id: selectedRecipe, quantity: Number(quantity), price_type: priceType }]);
+  };
+
+  const save = async (issue: boolean) => {
+    if (!cart.length) {
+      toast({ title: "Agrega al menos un producto a la factura", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    const { data: saleId, error } = await supabase.rpc("save_sales_order", {
+      p_sale_id: null,
+      p_customer_name: customer.trim() || "Cliente general",
+      p_customer_phone: phone.trim() || null,
+      p_payment_method: paymentMethod,
+      p_payment_status: paymentStatus,
+      p_items: cart,
+    });
+    if (error) {
+      setSaving(false);
+      toast({ title: "No se pudo guardar la factura", description: error.message, variant: "destructive" });
+      return;
+    }
+    if (issue) {
+      const { error: issueError } = await supabase.rpc("issue_sales_order", { p_sale_id: saleId });
+      if (issueError) {
+        setSaving(false);
+        toast({ title: "Borrador guardado; no se pudo emitir", description: issueError.message, variant: "destructive" });
+        await load();
+        return;
+      }
+    }
+    setSaving(false);
+    toast({ title: issue ? "Comprobante emitido" : "Borrador guardado" });
+    setCart([]); setCustomer(""); setPhone("");
+    setNewInvoiceOpen(false);
+    await load();
+  };
+
+  const issueDraft = async (saleId: string) => {
+    const { error } = await supabase.rpc("issue_sales_order", { p_sale_id: saleId });
+    if (error) toast({ title: "No se pudo emitir el comprobante", description: error.message, variant: "destructive" });
+    else { toast({ title: "Comprobante emitido" }); await load(); }
+  };
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Facturación" description="Selecciona recetas, guarda borradores y emite comprobantes internos descontando stock al emitir.">
+        <Button onClick={() => setNewInvoiceOpen(true)}>Nueva factura</Button>
+      </PageTitle>
+      <Dialog open={newInvoiceOpen} onOpenChange={setNewInvoiceOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>Nueva factura</DialogTitle></DialogHeader>
+          <div className="space-y-5">
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="space-y-1.5 text-sm">Cliente<Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Cliente general" /></label>
+            <label className="space-y-1.5 text-sm">Teléfono<Input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
+            <label className="space-y-1.5 text-sm">Método de pago
+              <Select value={paymentMethod} onValueChange={setPaymentMethod}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select>
+            </label>
+            <label className="space-y-1.5 text-sm">Estado de pago
+              <Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select>
+            </label>
+          </div>
+          <div className="grid items-end gap-3 sm:grid-cols-[1fr_180px_120px_auto]">
+            <label className="space-y-1.5 text-sm">Producto / receta
+              <Select value={selectedRecipe} onValueChange={setSelectedRecipe}><SelectTrigger><SelectValue placeholder={recipes.length ? "Selecciona producto" : "Primero crea una receta"} /></SelectTrigger><SelectContent>{recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>{recipe.name}</SelectItem>)}</SelectContent></Select>
+            </label>
+            <label className="space-y-1.5 text-sm">Precio
+              <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent></Select>
+            </label>
+            <label className="space-y-1.5 text-sm">Cantidad<Input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></label>
+            <Button onClick={addLine}>Agregar</Button>
+          </div>
+          {cart.length > 0 && (
+            <div className="space-y-2 border-t pt-4">
+              {cart.map((line, index) => {
+                const recipe = recipes.find((item) => item.id === line.recipe_id);
+                return <div key={index} className="flex items-center justify-between gap-3 text-sm"><span>{recipe?.name} · {line.quantity} × {line.price_type}</span><span className="ml-auto font-medium">{currency(line.quantity * priceFor(line.recipe_id, line.price_type))}</span><Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button></div>;
+              })}
+              <div className="flex justify-between border-t pt-3 font-bold"><span>Total</span><span>{currency(total)}</span></div>
+              <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button><Button disabled={saving} onClick={() => save(true)}>{saving ? "Procesando..." : "Guardar y emitir"}</Button></div>
+            </div>
+          )}
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Card>
+        <CardHeader><CardTitle>Comprobantes y borradores</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {loading ? <p className="text-sm text-muted-foreground">Cargando facturas...</p> : sales.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay comprobantes.</p> : sales.map((sale) => (
+            <div key={sale.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+              <div>
+                <p className="font-medium">{sale.invoice_number || "Borrador"} · {sale.customer_name}</p>
+                <p className="text-xs text-muted-foreground">{(sale.sale_items || []).map((item: any) => `${item.recipe_name} × ${item.quantity}`).join(" · ") || "Sin productos"} · {sale.payment_status === "paid" ? "Pagado" : sale.payment_status === "lost" ? "Incobrable" : "Pendiente"}</p>
+              </div>
+              <div className="flex items-center gap-3"><span className="font-semibold">{currency(sale.total)}</span>{sale.status === "draft" && <Button size="sm" onClick={() => issueDraft(sale.id)}>Emitir</Button>}</div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export function FinancePage() {
+  const { toast } = useToast();
+  const [settings, setSettings] = useState<any>(null);
+  const [sales, setSales] = useState<any[]>([]);
+  const [expenses, setExpenses] = useState<any[]>([]);
+  const [incomes, setIncomes] = useState<any[]>([]);
+  const [purchases, setPurchases] = useState<any[]>([]);
+  const [loans, setLoans] = useState<any[]>([]);
+  const [repayments, setRepayments] = useState<any[]>([]);
+  const [materials, setMaterials] = useState<any[]>([]);
+  const [indirects, setIndirects] = useState<any[]>([]);
+  const [from, setFrom] = useState(`${today().slice(0, 8)}01`);
+  const [to, setTo] = useState(today());
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [incomeDialogOpen, setIncomeDialogOpen] = useState(false);
+  const [savingIncome, setSavingIncome] = useState(false);
+  const [incomeForm, setIncomeForm] = useState({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash" });
+
+  const load = async () => {
+    setLoading(true);
+    const results = await Promise.all([
+      supabase.from("finance_settings").select("*").eq("id", 1).maybeSingle(),
+      supabase.from("sales").select("id,invoice_number,invoice_date,total,payment_status,paid_at,status,sale_items(cost_total)").eq("status", "issued"),
+      supabase.from("expenses").select("description,category,amount,expense_date,payment_status,paid_at"),
+      supabase.from("additional_incomes").select("concept,amount,income_date,payment_status,paid_at"),
+      supabase.from("purchases").select("purchase_number,supplier_name,total,purchase_date,payment_status,payment_method,paid_at"),
+      supabase.from("business_loans").select("id,principal,loan_date"),
+      supabase.from("business_loan_repayments").select("business_loan_id,amount,payment_date"),
+      supabase.from("materials").select("initial_stock,purchased,used,unit_cost"),
+      supabase.from("indirects").select("stock,unit_cost"),
+    ]);
+    const error = results.find((result) => result.error)?.error;
+    if (error) toast({ title: "No se pudieron cargar los datos financieros", description: error.message, variant: "destructive" });
+    else {
+      setSettings(results[0].data);
+      setSales(results[1].data || []);
+      setExpenses(results[2].data || []);
+      setIncomes(results[3].data || []);
+      setPurchases(results[4].data || []);
+      setLoans(results[5].data || []);
+      setRepayments(results[6].data || []);
+      setMaterials(results[7].data || []);
+      setIndirects(results[8].data || []);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => { load(); }, []);
+
+  const inRange = (date: string | null | undefined) => Boolean(date && date >= from && date <= to);
+  const report = useMemo(() => {
+    const periodSales = sales.filter((sale) => inRange(sale.invoice_date));
+    const periodExpenses = expenses.filter((item) => inRange(item.expense_date));
+    const periodIncome = incomes.filter((item) => inRange(item.income_date));
+    const periodPurchases = purchases.filter((item) => inRange(item.purchase_date));
+    const billed = periodSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const paidSales = periodSales.filter((sale) => sale.payment_status === "paid").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const pendingSales = periodSales.filter((sale) => sale.payment_status === "pending").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const lostSales = periodSales.filter((sale) => sale.payment_status === "lost").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const expensesTotal = periodExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const incomesTotal = periodIncome.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const costOfGoods = periodSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0);
+    const profit = billed + incomesTotal - expensesTotal - costOfGoods;
+
+    const openingDate = settings?.opening_date || "0000-01-01";
+    const outstandingReceivables = sales
+      .filter((sale) => sale.status === "issued" && sale.payment_status === "pending" && sale.invoice_date >= openingDate && sale.invoice_date <= to)
+      .reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const outstandingPayables = purchases
+      .filter((purchase) => purchase.payment_status === "pending" && purchase.purchase_date >= openingDate && purchase.purchase_date <= to)
+      .reduce((sum, purchase) => sum + Number(purchase.total || 0), 0);
+    const cashSales = sales
+      .filter((sale) => sale.status === "issued" && sale.payment_status === "paid" && sale.paid_at?.slice(0, 10) >= openingDate && sale.paid_at?.slice(0, 10) <= to)
+      .reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const cashIncome = incomes.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const cashExpense = expenses.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const cashPurchases = purchases.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.total || 0), 0);
+    const loansAtDate = loans.filter((loan) => loan.loan_date <= to);
+    const loansTaken = loans.filter((loan) => loan.loan_date > openingDate && loan.loan_date <= to).reduce((sum, loan) => sum + Number(loan.principal || 0), 0);
+    const repaymentsPaid = repayments.filter((item) => item.payment_date > openingDate && item.payment_date <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const loanReceivables = loansAtDate.reduce((sum, loan) => {
+      const repaid = repayments.filter((item) => item.business_loan_id === loan.id && item.payment_date <= to).reduce((total, item) => total + Number(item.amount || 0), 0);
+      return sum + Math.max(Number(loan.principal || 0) - repaid, 0);
+    }, 0);
+    const cash = Number(settings?.opening_cash || 0) + cashSales + cashIncome + repaymentsPaid - cashExpense - cashPurchases - loansTaken;
+    const receivables = Number(settings?.opening_receivables || 0) + outstandingReceivables + loanReceivables;
+    const payables = Number(settings?.opening_payables || 0) + outstandingPayables;
+    const inventoryMaterials = materials.reduce((sum, item) => sum + (Number(item.initial_stock || 0) + Number(item.purchased || 0) - Number(item.used || 0)) * Number(item.unit_cost || 0), 0);
+    const inventoryIndirects = indirects.reduce((sum, item) => sum + Number(item.stock || 0) * Number(item.unit_cost || 0), 0);
+    const stockValue = inventoryMaterials + inventoryIndirects;
+    const cumulativeSales = sales.filter((sale) => sale.invoice_date >= openingDate && sale.invoice_date <= to);
+    const cumulativeExpenses = expenses.filter((item) => item.expense_date >= openingDate && item.expense_date <= to);
+    const cumulativeIncome = incomes.filter((item) => item.income_date >= openingDate && item.income_date <= to);
+    const cumulativeCostOfGoods = cumulativeSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0);
+    const cumulativeProfit = cumulativeSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+      + cumulativeIncome.reduce((sum, item) => sum + Number(item.amount || 0), 0)
+      - cumulativeExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0)
+      - cumulativeCostOfGoods;
+    const equity = Number(settings?.opening_equity || 0) + cumulativeProfit;
+    const transactionRows = [
+      ...periodSales.map((item) => ({ date: item.invoice_date, type: "Venta facturada", description: item.invoice_number || "Comprobante interno", status: item.payment_status, amount: Number(item.total || 0) })),
+      ...periodIncome.map((item) => ({ date: item.income_date, type: "Ingreso adicional", description: item.concept, status: item.payment_status, amount: Number(item.amount || 0) })),
+      ...periodExpenses.map((item) => ({ date: item.expense_date, type: "Gasto", description: `${item.category}: ${item.description}`, status: item.payment_status, amount: -Number(item.amount || 0) })),
+      ...periodPurchases.map((item) => ({ date: item.purchase_date, type: "Compra", description: `${item.purchase_number} · ${item.supplier_name}`, status: item.payment_status, amount: -Number(item.total || 0) })),
+    ].sort((a, b) => b.date.localeCompare(a.date));
+    return { billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit, cash, receivables, payables, periodPurchases: periodPurchases.reduce((sum, item) => sum + Number(item.total || 0), 0), stockValue, equity, transactionRows };
+  }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, from, to]);
+
+  const saveOpening = async () => {
+    if (!settings) return;
+    setSaving(true);
+    const { error } = await supabase.from("finance_settings").update({
+      opening_date: settings.opening_date,
+      opening_cash: Number(settings.opening_cash || 0),
+      opening_receivables: Number(settings.opening_receivables || 0),
+      opening_payables: Number(settings.opening_payables || 0),
+      opening_equity: Number(settings.opening_equity || 0),
+    }).eq("id", 1);
+    setSaving(false);
+    if (error) toast({ title: "No se pudieron guardar los saldos iniciales", description: error.message, variant: "destructive" });
+    else toast({ title: "Saldos iniciales guardados" });
+  };
+
+  const saveIncome = async () => {
+    if (!incomeForm.concept.trim() || Number(incomeForm.amount) <= 0 || !incomeForm.income_date) {
+      toast({ title: "Completa concepto, monto y fecha válidos", variant: "destructive" });
+      return;
+    }
+    setSavingIncome(true);
+    const paid = incomeForm.payment_status === "paid";
+    const { error } = await supabase.from("additional_incomes").insert({
+      concept: incomeForm.concept.trim(),
+      amount: Number(incomeForm.amount),
+      income_date: incomeForm.income_date,
+      payment_status: incomeForm.payment_status,
+      payment_method: incomeForm.payment_method,
+      paid_at: paid ? new Date().toISOString() : null,
+    });
+    setSavingIncome(false);
+    if (error) {
+      toast({ title: "No se pudo registrar el ingreso", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Ingreso adicional registrado" });
+    setIncomeDialogOpen(false);
+    setIncomeForm({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash" });
+    await load();
+  };
+
+  const cards = [
+    ["Ventas facturadas", report.billed], ["Pagadas", report.paidSales], ["Pendientes", report.pendingSales],
+    ["Incobrables", report.lostSales], ["Ingresos adicionales", report.incomesTotal], ["Gastos", report.expensesTotal],
+    ["Costo de productos vendidos", report.costOfGoods], ["Utilidad neta de gestión", report.profit],
+  ];
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <PageTitle title="Finanzas" description="Reportes internos de gestión por período, cuentas pendientes y saldos de apertura; no son comprobantes fiscales ni reportes de auditoría." />
+      <Card><CardContent className="flex flex-wrap items-end gap-4 pt-6">
+        <label className="space-y-1.5 text-sm">Desde<Input type="date" value={from} onChange={(e) => setFrom(e.target.value)} /></label>
+        <label className="space-y-1.5 text-sm">Hasta<Input type="date" value={to} onChange={(e) => setTo(e.target.value)} /></label>
+        <Button variant="outline" onClick={load} disabled={loading}>Actualizar</Button>
+        <Button onClick={() => setIncomeDialogOpen(true)}>Registrar ingreso adicional</Button>
+      </CardContent></Card>
+      {loading ? <p className="py-8 text-center text-muted-foreground">Cargando movimientos financieros...</p> : (
+        <>
+          <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+            {cards.map(([label, value]) => <Card key={String(label)}><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(label)}</CardTitle></CardHeader><CardContent><p className="text-xl font-bold">{currency(Number(value))}</p></CardContent></Card>)}
+          </div>
+          <div className="grid gap-4 lg:grid-cols-2">
+            <Card>
+              <CardHeader><CardTitle>Balance de gestión al {to}</CardTitle></CardHeader>
+              <CardContent className="space-y-3">
+                {[["Efectivo estimado", report.cash], ["Cuentas por cobrar comerciales y préstamos", report.receivables], ["Inventario de materiales e insumos", report.stockValue], ["Activos estimados", report.cash + report.receivables + report.stockValue], ["Cuentas por pagar", report.payables], ["Capital inicial + resultado acumulado desde apertura", report.equity]].map(([label, value]) => <div key={String(label)} className="flex justify-between border-b pb-2 text-sm last:border-0"><span>{String(label)}</span><strong>{currency(Number(value))}</strong></div>)}
+              </CardContent>
+            </Card>
+            <Card>
+              <CardHeader><CardTitle>Saldos de apertura</CardTitle></CardHeader>
+              <CardContent className="grid gap-3 sm:grid-cols-2">
+                {!settings ? <p className="text-sm text-muted-foreground">No existe la fila de finance_settings con id 1.</p> : <>
+                  <label className="space-y-1.5 text-sm">Fecha de apertura<Input type="date" value={settings.opening_date || ""} onChange={(e) => setSettings({ ...settings, opening_date: e.target.value })} /></label>
+                  <label className="space-y-1.5 text-sm">Efectivo inicial<Input type="number" step="0.01" value={settings.opening_cash} onChange={(e) => setSettings({ ...settings, opening_cash: e.target.value })} /></label>
+                  <label className="space-y-1.5 text-sm">Cuentas por cobrar comerciales<Input type="number" step="0.01" value={settings.opening_receivables} onChange={(e) => setSettings({ ...settings, opening_receivables: e.target.value })} /></label>
+                  <label className="space-y-1.5 text-sm">Cuentas por pagar iniciales<Input type="number" step="0.01" value={settings.opening_payables} onChange={(e) => setSettings({ ...settings, opening_payables: e.target.value })} /></label>
+                  <label className="space-y-1.5 text-sm">Capital inicial<Input type="number" step="0.01" value={settings.opening_equity} onChange={(e) => setSettings({ ...settings, opening_equity: e.target.value })} /></label>
+                  <div className="flex items-end justify-end"><Button onClick={saveOpening} disabled={saving}>{saving ? "Guardando..." : "Guardar saldos"}</Button></div>
+                </>}
+              </CardContent>
+            </Card>
+          </div>
+          <Card>
+            <CardHeader><CardTitle>Movimientos del período</CardTitle></CardHeader>
+            <CardContent className="overflow-x-auto">
+              {report.transactionRows.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No hay ventas, ingresos, gastos ni compras en el período seleccionado.</p> : (
+                <table className="w-full text-sm">
+                  <thead><tr className="border-b text-left">{["Fecha", "Tipo", "Concepto", "Estado", "Importe"].map((heading) => <th key={heading} className="px-2 py-3">{heading}</th>)}</tr></thead>
+                  <tbody>{report.transactionRows.map((item, index) => <tr key={`${item.type}-${item.date}-${index}`} className="border-b last:border-0"><td className="px-2 py-3">{item.date}</td><td className="px-2 py-3">{item.type}</td><td className="px-2 py-3">{item.description}</td><td className="px-2 py-3">{item.status === "paid" ? "Pagado" : item.status === "lost" ? "Incobrable" : "Pendiente"}</td><td className={`px-2 py-3 text-right font-medium ${item.amount < 0 ? "text-destructive" : ""}`}>{currency(item.amount)}</td></tr>)}</tbody>
+                </table>
+              )}
+            </CardContent>
+          </Card>
+        </>
+      )}
+      <Dialog open={incomeDialogOpen} onOpenChange={setIncomeDialogOpen}><DialogContent>
+        <DialogHeader><DialogTitle>Registrar ingreso adicional</DialogTitle></DialogHeader>
+        <div className="space-y-3">
+          <label className="space-y-1.5 text-sm">Concepto<Input value={incomeForm.concept} onChange={(e) => setIncomeForm({ ...incomeForm, concept: e.target.value })} /></label>
+          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Monto<Input type="number" min="0.01" step="0.01" value={incomeForm.amount} onChange={(e) => setIncomeForm({ ...incomeForm, amount: e.target.value })} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={incomeForm.income_date} onChange={(e) => setIncomeForm({ ...incomeForm, income_date: e.target.value })} /></label></div>
+          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Estado<Select value={incomeForm.payment_status} onValueChange={(payment_status) => setIncomeForm({ ...incomeForm, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Recibido</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={incomeForm.payment_method} onValueChange={(payment_method) => setIncomeForm({ ...incomeForm, payment_method })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setIncomeDialogOpen(false)}>Cancelar</Button><Button disabled={savingIncome} onClick={saveIncome}>{savingIncome ? "Guardando..." : "Guardar ingreso"}</Button></div>
+        </div>
+      </DialogContent></Dialog>
+    </div>
+  );
+}

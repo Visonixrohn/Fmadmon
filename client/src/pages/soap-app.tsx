@@ -1,0 +1,641 @@
+import { useEffect, useMemo, useState } from "react";
+import { ExternalLink } from "lucide-react";
+import { supabase } from "@/lib/supabase";
+import { Button } from "@/components/ui/button";
+import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
+import { useToast } from "@/hooks/use-toast";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
+import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { Textarea } from "@/components/ui/textarea";
+
+type Field = {
+  name: string;
+  label: string;
+  type?: "text" | "number" | "date" | "boolean" | "select";
+  options?: string[];
+  required?: boolean;
+};
+
+type DataPageProps = {
+  title: string;
+  description?: string;
+  table: string;
+  fields: Field[];
+  orderBy?: string;
+  readOnly?: boolean;
+  rpcAction?: { name: string; label: string };
+};
+
+const money = (value: unknown) =>
+  new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
+
+export function DataPage({
+  title,
+  description,
+  table,
+  fields,
+  orderBy = "created_at",
+  readOnly = false,
+  rpcAction,
+}: DataPageProps) {
+  const { toast } = useToast();
+  const [rows, setRows] = useState<any[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<any | null>(null);
+  const [form, setForm] = useState<Record<string, any>>({});
+
+  const load = async () => {
+    setLoading(true);
+    const { data, error } = await supabase.from(table).select("*").order(orderBy, { ascending: false });
+    if (error) toast({ title: `No se pudo cargar ${title}`, description: error.message, variant: "destructive" });
+    setRows(data || []);
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    load();
+  }, [table]);
+
+  const startCreate = () => {
+    const defaults: Record<string, any> = {};
+    fields.forEach((field) => {
+      defaults[field.name] = field.type === "boolean" ? true : field.type === "number" ? 0 : "";
+    });
+    setEditing(null);
+    setForm(defaults);
+    setOpen(true);
+  };
+
+  const startEdit = (row: any) => {
+    const defaults: Record<string, any> = {};
+    fields.forEach((field) => {
+      defaults[field.name] = row[field.name] ?? (field.type === "boolean" ? false : "");
+    });
+    setEditing(row);
+    setForm(defaults);
+    setOpen(true);
+  };
+
+  const save = async () => {
+    for (const field of fields) {
+      if (field.required && (form[field.name] === "" || form[field.name] === null || form[field.name] === undefined)) {
+        toast({ title: "Completa los campos requeridos", variant: "destructive" });
+        return;
+      }
+    }
+
+    const payload = { ...form };
+    fields.forEach((field) => {
+      if (field.type === "number" && payload[field.name] !== "") payload[field.name] = Number(payload[field.name]);
+    });
+
+    const result = editing
+      ? await supabase.from(table).update(payload).eq("id", editing.id)
+      : await supabase.from(table).insert(payload);
+
+    if (result.error) {
+      toast({ title: "No se pudo guardar", description: result.error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: editing ? "Registro actualizado" : "Registro creado" });
+    setOpen(false);
+    await load();
+  };
+
+  const remove = async (row: any) => {
+    if (!confirm("¿Eliminar este registro?")) return;
+    const { error } = await supabase.from(table).delete().eq("id", row.id);
+    if (error) toast({ title: "No se pudo eliminar", description: error.message, variant: "destructive" });
+    else await load();
+  };
+
+  const runRpc = async (row: any) => {
+    if (!rpcAction) return;
+    const { error } = await supabase.rpc(rpcAction.name, { p_take_id: row.id, p_access_code: "8863" });
+    if (error) toast({ title: "No se pudo ejecutar la acción", description: error.message, variant: "destructive" });
+    else {
+      toast({ title: "Acción completada" });
+      await load();
+    }
+  };
+
+  const visibleFields = useMemo(() => fields, [fields]);
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">{title}</h1>
+          {description && <p className="text-sm text-muted-foreground mt-1">{description}</p>}
+        </div>
+        {!readOnly && (
+          <Dialog open={open} onOpenChange={setOpen}>
+            <DialogTrigger asChild>
+              <Button onClick={startCreate}>Nuevo</Button>
+            </DialogTrigger>
+            <DialogContent className="max-h-[85vh] overflow-y-auto">
+              <DialogHeader><DialogTitle>{editing ? "Editar" : "Crear"} {title}</DialogTitle></DialogHeader>
+              <div className="grid gap-4 sm:grid-cols-2">
+                {fields.map((field) => (
+                  <div key={field.name} className={field.type === "text" ? "sm:col-span-2" : ""}>
+                    <label className="text-sm font-medium mb-1.5 block">{field.label}</label>
+                    {field.type === "select" ? (
+                      <Select value={String(form[field.name] ?? "")} onValueChange={(value) => setForm({ ...form, [field.name]: value })}>
+                        <SelectTrigger><SelectValue placeholder="Seleccione..." /></SelectTrigger>
+                        <SelectContent>
+                          {(field.options || []).map((option) => <SelectItem key={option} value={option}>{option}</SelectItem>)}
+                        </SelectContent>
+                      </Select>
+                    ) : field.type === "boolean" ? (
+                      <Select value={form[field.name] ? "true" : "false"} onValueChange={(value) => setForm({ ...form, [field.name]: value === "true" })}>
+                        <SelectTrigger><SelectValue /></SelectTrigger>
+                        <SelectContent><SelectItem value="true">Sí</SelectItem><SelectItem value="false">No</SelectItem></SelectContent>
+                      </Select>
+                    ) : (
+                      <Input
+                        type={field.type || "text"}
+                        value={form[field.name] ?? ""}
+                        onChange={(event) => setForm({ ...form, [field.name]: event.target.value })}
+                      />
+                    )}
+                  </div>
+                ))}
+              </div>
+              <div className="flex justify-end gap-2 mt-2">
+                <Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
+                <Button onClick={save}>Guardar</Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        )}
+      </div>
+
+      <Card>
+        <CardHeader><CardTitle>{loading ? "Cargando..." : `${rows.length} registro(s)`}</CardTitle></CardHeader>
+        <CardContent className="overflow-x-auto">
+          {rows.length === 0 && !loading ? (
+            <p className="text-sm text-muted-foreground py-8 text-center">No hay registros.</p>
+          ) : (
+            <table className="w-full text-sm">
+              <thead>
+                <tr className="border-b text-left">
+                  {visibleFields.map((field) => <th key={field.name} className="py-3 px-2 font-medium">{field.label}</th>)}
+                  {table === "materials" && <><th className="py-3 px-2 font-medium">Disponible</th><th className="py-3 px-2 font-medium">Costo existencias</th></>}
+                  {table === "indirects" && <><th className="py-3 px-2 font-medium">Rendimiento</th><th className="py-3 px-2 font-medium">Costo existencias</th></>}
+                  <th className="py-3 px-2 font-medium">Acciones</th>
+                </tr>
+              </thead>
+              <tbody>
+                {rows.map((row) => (
+                  <tr key={row.id} className="border-b last:border-0">
+                    {visibleFields.map((field) => (
+                      <td key={field.name} className="py-3 px-2 whitespace-nowrap">
+                        {field.type === "number" && ["cost", "price", "amount", "total"].some((part) => field.name.includes(part))
+                          ? money(row[field.name])
+                          : field.type === "boolean"
+                            ? (row[field.name] ? "Sí" : "No")
+                            : String(row[field.name] ?? "—")}
+                      </td>
+                    ))}
+                    {table === "materials" && <>
+                      <td className="py-3 px-2 whitespace-nowrap">{Number(row.initial_stock || 0) + Number(row.purchased || 0) - Number(row.used || 0)} {row.unit}</td>
+                      <td className="py-3 px-2 whitespace-nowrap">{money(Number(row.unit_cost || 0) * (Number(row.initial_stock || 0) + Number(row.purchased || 0)))}</td>
+                    </>}
+                    {table === "indirects" && <>
+                      <td className="py-3 px-2 whitespace-nowrap">{Number(row.consumption_per_soap || 0) > 0 ? (Number(row.stock || 0) / Number(row.consumption_per_soap)).toFixed(1) : "—"} jabones</td>
+                      <td className="py-3 px-2 whitespace-nowrap">{money(Number(row.unit_cost || 0) * Number(row.stock || 0))}</td>
+                    </>}
+                    <td className="py-3 px-2">
+                      <div className="flex gap-2">
+                        {rpcAction && <Button size="sm" variant="secondary" onClick={() => runRpc(row)}>{rpcAction.label}</Button>}
+                        {!readOnly && <Button size="sm" variant="outline" onClick={() => startEdit(row)}>Editar</Button>}
+                        {!readOnly && <Button size="sm" variant="destructive" onClick={() => remove(row)}>Eliminar</Button>}
+                      </div>
+                    </td>
+                  </tr>
+                ))}
+              </tbody>
+            </table>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+export function DashboardPage() {
+  const [counts, setCounts] = useState<Record<string, number>>({});
+  useEffect(() => {
+    Promise.all([
+      "materials", "indirects", "utensils", "batches", "sales", "web_orders", "expenses",
+    ].map(async (table) => {
+      let request = supabase.from(table).select("*", { count: "exact", head: true });
+      if (table === "web_orders") request = request.eq("status", "pending");
+      const { count } = await request;
+      return [table, count || 0] as const;
+    })).then((entries) => setCounts(Object.fromEntries(entries)));
+  }, []);
+
+  const cards = [
+    ["Materias primas", counts.materials, "Materias primas"],
+    ["Insumos indirectos", counts.indirects, "Insumos indirectos"],
+    ["Utensilios", counts.utensils, "Utensilios"],
+    ["Lotes", counts.batches, "Lotes producidos"],
+    ["Ventas", counts.sales, "Comprobantes y borradores"],
+    ["Pedidos web", counts.web_orders, "Pendientes sin reservar"],
+    ["Gastos", counts.expenses, "Gastos registrados"],
+  ];
+  return (
+    <div className="p-4 md:p-6 space-y-6">
+      <div><h1 className="text-2xl font-bold">Dashboard</h1><p className="text-muted-foreground text-sm">Resumen operativo de producción y ventas</p></div>
+      <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        {cards.map(([title, count, subtitle]) => (
+          <Card key={String(title)}><CardHeader><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader><CardContent><div className="text-3xl font-bold">{String(count)}</div><p className="text-xs text-muted-foreground mt-1">{String(subtitle)}</p></CardContent></Card>
+        ))}
+      </div>
+    </div>
+  );
+}
+
+export function SettingsPage({
+  title,
+  description,
+  fields,
+}: {
+  title: string;
+  description: string;
+  fields: Field[];
+}) {
+  const { toast } = useToast();
+  const [values, setValues] = useState<Record<string, any>>({});
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [logoFile, setLogoFile] = useState<File | null>(null);
+  const [uploadingLogo, setUploadingLogo] = useState(false);
+
+  useEffect(() => {
+    let active = true;
+    supabase
+      .from("web_settings")
+      .select("*")
+      .eq("id", 1)
+      .maybeSingle()
+      .then(({ data, error }) => {
+        if (!active) return;
+        if (error) {
+          toast({ title: "No se pudieron cargar las configuraciones", description: error.message, variant: "destructive" });
+        } else if (data) {
+          setValues(data);
+        } else {
+          toast({ title: "No existe la configuración del negocio", variant: "destructive" });
+        }
+        setLoading(false);
+      });
+    return () => {
+      active = false;
+    };
+  }, []);
+
+  const save = async () => {
+    setSaving(true);
+    const payload = Object.fromEntries(fields.map((field) => [field.name, values[field.name] ?? ""]));
+    const { error } = await supabase.from("web_settings").update(payload).eq("id", 1);
+    setSaving(false);
+    if (error) {
+      toast({ title: "No se pudieron guardar las configuraciones", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: "Configuración guardada" });
+  };
+
+  const updateLogo = async () => {
+    if (!logoFile) {
+      toast({ title: "Selecciona una imagen para actualizar el logo", variant: "destructive" });
+      return;
+    }
+    if (!logoFile.type.startsWith("image/") || logoFile.size > 5 * 1024 * 1024) {
+      toast({ title: "El logo debe ser una imagen de máximo 5 MB", variant: "destructive" });
+      return;
+    }
+    setUploadingLogo(true);
+    const safeName = logoFile.name.replace(/[^a-zA-Z0-9._-]/g, "-");
+    const { data: uploaded, error: uploadError } = await supabase.storage
+      .from("jabon")
+      .upload(`business-logo/${crypto.randomUUID()}-${safeName}`, logoFile, { contentType: logoFile.type });
+    if (uploadError) {
+      setUploadingLogo(false);
+      toast({ title: "No se pudo subir el logo", description: uploadError.message, variant: "destructive" });
+      return;
+    }
+    const { error } = await supabase.from("web_settings").update({ logo_path: uploaded.path }).eq("id", 1);
+    setUploadingLogo(false);
+    if (error) {
+      toast({ title: "La imagen se subió, pero no se pudo guardar su configuración", description: error.message, variant: "destructive" });
+      return;
+    }
+    setValues((current) => ({ ...current, logo_path: uploaded.path }));
+    setLogoFile(null);
+    window.dispatchEvent(new CustomEvent("web-settings-logo-updated", { detail: { logo_path: uploaded.path } }));
+    toast({ title: "Logo actualizado" });
+  };
+
+  const currentLogoUrl = values.logo_path
+    ? /^https?:\/\//i.test(values.logo_path) ? values.logo_path : supabase.storage.from("jabon").getPublicUrl(values.logo_path).data.publicUrl
+    : null;
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div>
+        <h1 className="text-2xl font-bold">{title}</h1>
+        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+      </div>
+      <Card>
+        <CardContent className="grid gap-5 pt-6 sm:grid-cols-2">
+          {loading ? (
+            <p className="text-sm text-muted-foreground">Cargando configuraciones...</p>
+          ) : (
+            <>
+              {fields.some((field) => field.name === "logo_path") && (
+                <section className="space-y-3 sm:col-span-2">
+                  <label className="block text-sm font-medium">Logo de Fragancia y Miel</label>
+                  <div className="flex flex-wrap items-center gap-4">
+                    {currentLogoUrl ? <img src={currentLogoUrl} alt="Logo actual" className="h-28 w-28 rounded-lg border object-contain p-2" /> : <div className="flex h-28 w-28 items-center justify-center rounded-lg border bg-muted text-sm text-muted-foreground">Sin logo</div>}
+                    <div className="space-y-2">
+                      <Input type="file" accept="image/*" onChange={(event) => setLogoFile(event.target.files?.[0] || null)} />
+                      <Button type="button" onClick={updateLogo} disabled={uploadingLogo || loading}>
+                        {uploadingLogo ? "Actualizando..." : "Actualizar logo"}
+                      </Button>
+                    </div>
+                  </div>
+                </section>
+              )}
+              {fields.filter((field) => field.name !== "logo_path").map((field) => (
+            <div key={field.name} className={field.name === "about_text" ? "sm:col-span-2" : ""}>
+              <label className="mb-1.5 block text-sm font-medium">{field.label}</label>
+              {field.name === "about_text" ? (
+                <Textarea rows={5} value={values[field.name] ?? ""} onChange={(event) => setValues({ ...values, [field.name]: event.target.value })} />
+              ) : (
+                <Input
+                  type={field.name.endsWith("_url") ? "url" : "text"}
+                  value={values[field.name] ?? ""}
+                  onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
+                />
+              )}
+            </div>
+              ))}
+            </>
+          )}
+          {!loading && (
+            <div className="sm:col-span-2 flex justify-end">
+              <Button onClick={save} disabled={saving}>{saving ? "Guardando..." : "Guardar cambios"}</Button>
+            </div>
+          )}
+        </CardContent>
+      </Card>
+    </div>
+  );
+}
+
+type WebProduct = {
+  id: string;
+  name: string;
+  image_path: string | null;
+  benefits: string[];
+  health_concerns: string[];
+  composition: string[];
+  usage_instructions: string;
+  normal_price: number | null;
+  promotion_price: number | null;
+  active: boolean;
+  sort_order: number;
+};
+
+const productFields: Field[] = [
+  { name: "name", label: "Nombre del producto", required: true },
+  { name: "normal_price", label: "Precio normal", type: "number" },
+  { name: "promotion_price", label: "Precio promocional", type: "number" },
+  { name: "active", label: "Visible en catálogo", type: "boolean" },
+  { name: "sort_order", label: "Orden en catálogo", type: "number" },
+];
+
+const productImageUrl = (path: string | null) => {
+  if (!path) return null;
+  if (/^https?:\/\//i.test(path)) return path;
+  return supabase.storage.from("jabon").getPublicUrl(path).data.publicUrl;
+};
+
+export function WebProductsPage() {
+  const { toast } = useToast();
+  const [products, setProducts] = useState<WebProduct[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [open, setOpen] = useState(false);
+  const [editing, setEditing] = useState<WebProduct | null>(null);
+  const [values, setValues] = useState<Record<string, any>>({});
+  const [benefits, setBenefits] = useState("");
+  const [concerns, setConcerns] = useState("");
+  const [composition, setComposition] = useState("");
+  const [uploading, setUploading] = useState(false);
+  const [saving, setSaving] = useState(false);
+
+  const load = async () => {
+    setLoading(true);
+    const { data, error } = await supabase
+      .from("web_products")
+      .select("*")
+      .order("sort_order", { ascending: true })
+      .order("name", { ascending: true });
+    if (error) {
+      toast({ title: "No se pudo cargar el catálogo", description: error.message, variant: "destructive" });
+    } else {
+      setProducts((data || []) as WebProduct[]);
+    }
+    setLoading(false);
+  };
+
+  useEffect(() => {
+    load();
+  }, []);
+
+  const begin = (product?: WebProduct) => {
+    const next = product ?? {
+      id: "",
+      name: "",
+      image_path: null,
+      benefits: [],
+      health_concerns: [],
+      composition: [],
+      usage_instructions: "",
+      normal_price: null,
+      promotion_price: null,
+      active: true,
+      sort_order: products.length,
+    };
+    setEditing(product ?? null);
+    setValues(Object.fromEntries(productFields.map((field) => [field.name, (next as any)[field.name] ?? (field.type === "boolean" ? true : "")])));
+    setValues((current) => ({ ...current, image_path: next.image_path, usage_instructions: next.usage_instructions }));
+    setBenefits(next.benefits.join("\n"));
+    setConcerns(next.health_concerns.join("\n"));
+    setComposition(next.composition.join("\n"));
+    setOpen(true);
+  };
+
+  const uploadImage = async (file?: File) => {
+    if (!file) return;
+    if (!file.type.startsWith("image/")) {
+      toast({ title: "Selecciona un archivo de imagen", variant: "destructive" });
+      return;
+    }
+    setUploading(true);
+    const safeName = file.name.replace(/[^a-zA-Z0-9._-]/g, "_");
+    const path = `products/${crypto.randomUUID()}-${safeName}`;
+    const { data, error } = await supabase.storage.from("jabon").upload(path, file, {
+      cacheControl: "3600",
+      contentType: file.type,
+      upsert: false,
+    });
+    setUploading(false);
+    if (error) {
+      toast({ title: "No se pudo subir la imagen", description: error.message, variant: "destructive" });
+      return;
+    }
+    setValues((current) => ({ ...current, image_path: data.path }));
+  };
+
+  const save = async () => {
+    if (!String(values.name || "").trim()) {
+      toast({ title: "El nombre del producto es obligatorio", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    const payload = {
+      name: String(values.name).trim(),
+      image_path: values.image_path || null,
+      benefits: benefits.split("\n").map((item) => item.trim()).filter(Boolean),
+      health_concerns: concerns.split("\n").map((item) => item.trim()).filter(Boolean),
+      composition: composition.split("\n").map((item) => item.trim()).filter(Boolean),
+      usage_instructions: values.usage_instructions || "",
+      normal_price: values.normal_price === "" ? null : Number(values.normal_price),
+      promotion_price: values.promotion_price === "" ? null : Number(values.promotion_price),
+      active: Boolean(values.active),
+      sort_order: Number(values.sort_order || 0),
+    };
+    const result = editing
+      ? await supabase.from("web_products").update(payload).eq("id", editing.id)
+      : await supabase.from("web_products").insert(payload);
+    setSaving(false);
+    if (result.error) {
+      toast({ title: "No se pudo guardar el producto", description: result.error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: editing ? "Producto actualizado" : "Producto creado" });
+    setOpen(false);
+    await load();
+  };
+
+  const remove = async (product: WebProduct) => {
+    if (!confirm(`¿Eliminar "${product.name}" del catálogo?`)) return;
+    const { error } = await supabase.from("web_products").delete().eq("id", product.id);
+    if (error) toast({ title: "No se pudo eliminar el producto", description: error.message, variant: "destructive" });
+    else await load();
+  };
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex items-start justify-between gap-4">
+        <div>
+          <h1 className="text-2xl font-bold">Productos web</h1>
+          <p className="mt-1 text-sm text-muted-foreground">Catálogo, imágenes y precios de venta.</p>
+        </div>
+        <Button variant="outline" asChild><a href="https://fraganciaymiel.com/" target="_blank" rel="noopener noreferrer"><ExternalLink className="mr-2 h-4 w-4" />Ver web</a></Button>
+        <Dialog open={open} onOpenChange={setOpen}>
+          <DialogTrigger asChild><Button onClick={() => begin()}>Nuevo producto</Button></DialogTrigger>
+          <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+            <DialogHeader><DialogTitle>{editing ? "Editar producto" : "Nuevo producto"}</DialogTitle></DialogHeader>
+            <div className="grid gap-4 sm:grid-cols-2">
+              <div className="space-y-2 sm:col-span-2">
+                <label className="text-sm font-medium">Imagen del producto</label>
+                <div className="flex flex-col gap-3 sm:flex-row sm:items-start">
+                  {values.image_path ? (
+                    <img src={productImageUrl(values.image_path) || ""} alt={values.name || "Vista previa"} className="h-40 w-40 rounded-lg border object-cover" />
+                  ) : (
+                    <div className="flex h-40 w-40 items-center justify-center rounded-lg border bg-muted text-sm text-muted-foreground">Sin imagen</div>
+                  )}
+                  <div className="space-y-2">
+                    <Input type="file" accept="image/*" disabled={uploading} onChange={(event) => uploadImage(event.target.files?.[0])} />
+                    <p className="text-xs text-muted-foreground">{uploading ? "Subiendo imagen..." : "La imagen se guarda en el catálogo público."}</p>
+                  </div>
+                </div>
+              </div>
+              {productFields.map((field) => (
+                <div key={field.name} className="space-y-1.5">
+                  <label className="text-sm font-medium">{field.label}</label>
+                  {field.type === "boolean" ? (
+                    <Select value={values.active ? "true" : "false"} onValueChange={(value) => setValues({ ...values, active: value === "true" })}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="true">Sí</SelectItem><SelectItem value="false">No</SelectItem></SelectContent>
+                    </Select>
+                  ) : (
+                    <Input type={field.type === "number" ? "number" : "text"} value={values[field.name] ?? ""} onChange={(event) => setValues({ ...values, [field.name]: event.target.value })} />
+                  )}
+                </div>
+              ))}
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className="text-sm font-medium">Beneficios (uno por línea)</label>
+                <Textarea rows={3} value={benefits} onChange={(event) => setBenefits(event.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className="text-sm font-medium">Necesidades de salud de la piel (una por línea)</label>
+                <Textarea rows={3} value={concerns} onChange={(event) => setConcerns(event.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className="text-sm font-medium">Composición (una por línea)</label>
+                <Textarea rows={3} value={composition} onChange={(event) => setComposition(event.target.value)} />
+              </div>
+              <div className="space-y-1.5 sm:col-span-2">
+                <label className="text-sm font-medium">Instrucciones de uso</label>
+                <Textarea rows={3} value={values.usage_instructions ?? ""} onChange={(event) => setValues({ ...values, usage_instructions: event.target.value })} />
+              </div>
+            </div>
+            <div className="mt-2 flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button>
+              <Button onClick={save} disabled={saving || uploading}>{saving ? "Guardando..." : "Guardar producto"}</Button>
+            </div>
+          </DialogContent>
+        </Dialog>
+      </div>
+      {loading ? (
+        <p className="py-12 text-center text-sm text-muted-foreground">Cargando catálogo...</p>
+      ) : products.length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">No hay productos en el catálogo.</CardContent></Card>
+      ) : (
+        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+          {products.map((product) => (
+            <Card key={product.id} className="overflow-hidden">
+              {product.image_path ? (
+                <img src={productImageUrl(product.image_path) || ""} alt={product.name} className="h-56 w-full object-cover" />
+              ) : (
+                <div className="flex h-56 items-center justify-center bg-muted text-sm text-muted-foreground">Sin imagen</div>
+              )}
+              <CardHeader className="pb-2">
+                <CardTitle className="text-lg">{product.name}</CardTitle>
+                <p className="text-xs text-muted-foreground">{product.active ? "Visible en tienda" : "Oculto en tienda"}</p>
+              </CardHeader>
+              <CardContent>
+                <div className="flex items-baseline gap-2">
+                  {product.promotion_price !== null && <span className="text-lg font-bold">{money(product.promotion_price)}</span>}
+                  {product.normal_price !== null && <span className={product.promotion_price !== null ? "text-sm text-muted-foreground line-through" : "text-lg font-bold"}>{money(product.normal_price)}</span>}
+                </div>
+                <div className="mt-4 flex gap-2">
+                  <Button variant="outline" className="flex-1" onClick={() => begin(product)}>Editar</Button>
+                  <Button variant="destructive" onClick={() => remove(product)}>Eliminar</Button>
+                </div>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}

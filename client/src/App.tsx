@@ -1,0 +1,197 @@
+import React, { useEffect, useState } from "react";
+import { Switch, Route } from "wouter";
+import { QueryClientProvider } from "@tanstack/react-query";
+import { queryClient } from "./lib/queryClient";
+import { Toaster } from "@/components/ui/toaster";
+import { TooltipProvider } from "@/components/ui/tooltip";
+import { ThemeProvider } from "@/lib/theme-provider";
+import { ThemeToggle } from "@/components/theme-toggle";
+import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { AppSidebar } from "@/components/app-sidebar";
+import { supabase } from "@/lib/supabase";
+import Login from "@/pages/login";
+import { DashboardPage, DataPage, SettingsPage, WebProductsPage } from "@/pages/soap-app";
+import {
+  FinancePage,
+  ProductionPage,
+  PromotionCalendarPage,
+  RecipeManagementPage,
+  SalesPage,
+  WebOrdersPage,
+} from "@/pages/operational-pages";
+import { InventoryTakesPage, SoapStockPage } from "@/pages/inventory-pages";
+import { CollectionRemindersPage, CustomOrdersPage, ReservationsPage } from "@/pages/commercial-pages";
+import { ExpensesPage, LoansPage, PurchasesPage } from "@/pages/finance-operations-pages";
+import NotFound from "@/pages/not-found";
+
+const Fields = {
+  materials: [
+    { name: "code", label: "Código", required: true },
+    { name: "name", label: "Materia prima", required: true },
+    { name: "unit", label: "Unidad", type: "select" as const, options: ["g", "ml", "pza"], required: true },
+    { name: "initial_stock", label: "Stock inicial", type: "number" as const },
+    { name: "purchased", label: "Comprado", type: "number" as const },
+    { name: "used", label: "Usado", type: "number" as const },
+    { name: "minimum_stock", label: "Mínimo", type: "number" as const },
+    { name: "unit_cost", label: "Costo unitario", type: "number" as const },
+  ],
+  indirects: [
+    { name: "code", label: "Código", required: true },
+    { name: "name", label: "Insumo", required: true },
+    { name: "type", label: "Tipo" },
+    { name: "measure_unit", label: "Unidad", type: "select" as const, options: ["g", "ml", "pza"] },
+    { name: "stock", label: "Stock", type: "number" as const },
+    { name: "minimum_stock", label: "Mínimo", type: "number" as const },
+    { name: "consumption_per_soap", label: "Consumo por jabón", type: "number" as const },
+    { name: "unit_cost", label: "Costo unitario", type: "number" as const },
+  ],
+  utensils: [
+    { name: "code", label: "Código", required: true },
+    { name: "name", label: "Utensilio", required: true },
+    { name: "cost", label: "Costo", type: "number" as const },
+    { name: "useful_life", label: "Vida útil", type: "number" as const, required: true },
+    { name: "stock", label: "Usos disponibles", type: "number" as const },
+  ],
+};
+
+function Router() {
+  return (
+    <Switch>
+      <Route path="/" component={DashboardPage} />
+      <Route path="/inventario/tomas">
+        {() => <InventoryTakesPage />}
+      </Route>
+      <Route path="/inventario/jabones">
+        {() => <SoapStockPage />}
+      </Route>
+      <Route path="/inventario/materia-prima">
+        {() => <DataPage title="Materia prima" description="Existencias disponibles y costo de adquisición calculado con el costo unitario promedio." table="materials" fields={Fields.materials} />}
+      </Route>
+      <Route path="/inventario/insumos">
+        {() => <DataPage title="Insumos indirectos" description="Stock, rendimiento estimado (stock ÷ consumo por jabón) y costo promedio unitario." table="indirects" fields={Fields.indirects} />}
+      </Route>
+      <Route path="/inventario/utensilios">
+        {() => <DataPage title="Utensilios" description="Utensilios, costo y vida útil." table="utensils" fields={Fields.utensils} />}
+      </Route>
+      <Route path="/produccion/calculadora">
+        {() => <RecipeManagementPage />}
+      </Route>
+      <Route path="/produccion/recetas">
+        {() => <RecipeManagementPage />}
+      </Route>
+      <Route path="/produccion/lotes">
+        {() => <ProductionPage />}
+      </Route>
+      <Route path="/ventas/facturacion">
+        {() => <SalesPage />}
+      </Route>
+      <Route path="/ventas/cobros">
+        {() => <CollectionRemindersPage />}
+      </Route>
+      <Route path="/ventas/compras">
+        {() => <PurchasesPage />}
+      </Route>
+      <Route path="/ventas/gastos">
+        {() => <ExpensesPage />}
+      </Route>
+      <Route path="/ventas/prestado">
+        {() => <LoansPage />}
+      </Route>
+      <Route path="/ventas/finanzas">
+        {() => <FinancePage />}
+      </Route>
+      <Route path="/comercial/pedidos-web">
+        {() => <WebOrdersPage />}
+      </Route>
+      <Route path="/comercial/reservaciones">
+        {() => <ReservationsPage />}
+      </Route>
+      <Route path="/comercial/pedidos-crear">
+        {() => <CustomOrdersPage />}
+      </Route>
+      <Route path="/comercial/promocion">
+        {() => <PromotionCalendarPage />}
+      </Route>
+      <Route path="/administracion/configuraciones">
+        {() => <SettingsPage title="Configuraciones" description="Datos generales del negocio." fields={[{ name: "business_name", label: "Nombre del negocio" }, { name: "tagline", label: "Eslogan" }, { name: "phone", label: "Teléfono" }, { name: "whatsapp_phone", label: "WhatsApp" }, { name: "email", label: "Correo" }, { name: "address", label: "Dirección" }]} />}
+      </Route>
+      <Route path="/administracion/productos-web">
+        {() => <WebProductsPage />}
+      </Route>
+      <Route path="/administracion/configuracion-web">
+        {() => <SettingsPage title="Configuración web" description="Contenido y enlaces visibles en el catálogo público." fields={[{ name: "business_name", label: "Nombre del negocio" }, { name: "tagline", label: "Eslogan" }, { name: "logo_path", label: "Ruta del logo" }, { name: "about_text", label: "Acerca de" }, { name: "phone", label: "Teléfono" }, { name: "whatsapp_phone", label: "WhatsApp" }, { name: "email", label: "Correo" }, { name: "address", label: "Dirección" }, { name: "tiktok_url", label: "TikTok" }, { name: "facebook_url", label: "Facebook" }, { name: "instagram_url", label: "Instagram" }]} />}
+      </Route>
+      <Route component={NotFound} />
+    </Switch>
+  );
+}
+
+export default function App() {
+  const [authed, setAuthed] = useState(() => localStorage.getItem("admon-auth") === "true");
+  const [ready, setReady] = useState(!localStorage.getItem("admon-auth"));
+
+  useEffect(() => {
+    if (!authed) {
+      setReady(true);
+      return;
+    }
+
+    let active = true;
+    (async () => {
+      const { data } = await supabase.auth.getSession();
+      if (active && !data.session) {
+        await supabase.auth.signInAnonymously();
+      }
+      if (active) setReady(true);
+    })();
+
+    return () => {
+      active = false;
+    };
+  }, [authed]);
+
+  if (!ready) {
+    return <div className="h-screen flex items-center justify-center">Conectando con Supabase...</div>;
+  }
+
+  if (!authed) {
+    return (
+      <QueryClientProvider client={queryClient}>
+        <ThemeProvider defaultTheme="light" storageKey="fragancia-theme">
+          <TooltipProvider>
+            <Login onSuccess={() => setAuthed(true)} />
+            <Toaster />
+          </TooltipProvider>
+        </ThemeProvider>
+      </QueryClientProvider>
+    );
+  }
+
+  const sidebarStyle = { "--sidebar-width": "18rem", "--sidebar-width-icon": "3.5rem" };
+  return (
+    <QueryClientProvider client={queryClient}>
+      <ThemeProvider defaultTheme="light" storageKey="fragancia-theme">
+        <TooltipProvider>
+          <SidebarProvider style={sidebarStyle as React.CSSProperties}>
+            <div className="flex h-screen w-full">
+              <AppSidebar
+                onLogout={() => {
+                  localStorage.removeItem("admon-auth");
+                  window.location.reload();
+                }}
+              />
+              <div className="flex flex-col flex-1 overflow-hidden">
+                <header className="flex items-center justify-between gap-4 px-4 py-3 border-b bg-background z-50">
+                  <span className="font-semibold">Fragancia y Miel</span>
+                  <div className="flex items-center gap-2"><ThemeToggle /><SidebarTrigger /></div>
+                </header>
+                <main className="flex-1 overflow-auto"><Router /></main>
+              </div>
+            </div>
+          </SidebarProvider>
+          <Toaster />
+        </TooltipProvider>
+      </ThemeProvider>
+    </QueryClientProvider>
+  );
+}
