@@ -151,12 +151,18 @@ export default function ContratosActivos() {
   const { toast } = useToast();
   const [paymentsList, setPaymentsList] = useState<any[]>([]);
   const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [paymentsSearch, setPaymentsSearch] = useState("");
   const [anularOpen, setAnularOpen] = useState(false);
   const [anularClave, setAnularClave] = useState("");
   const [anularLoading, setAnularLoading] = useState(false);
+  const filteredPaymentsList = paymentsList.filter((payment: any) =>
+    [payment.fecha_de_creacion, payment.created_at, payment.monto, payment.notas]
+      .some((value) => String(value ?? "").toLowerCase().includes(paymentsSearch.trim().toLowerCase())),
+  );
 
   function openContractModal(contract: any) {
     setSelectedContract(contract);
+    setPaymentsSearch("");
     // Convertir la fecha UTC a fecha local para el input datetime-local
     let val = "";
     if (contract?.proximo_pago) {
@@ -607,6 +613,14 @@ export default function ContratosActivos() {
                     <p className="text-sm text-muted-foreground">
                       Pagos realizados
                     </p>
+                    <Input
+                      type="search"
+                      value={paymentsSearch}
+                      onChange={(event) => setPaymentsSearch(event.target.value)}
+                      placeholder="Buscar pagos..."
+                      aria-label="Buscar pagos del contrato"
+                      className="mt-2"
+                    />
                     <div className="mt-2 max-h-48 overflow-auto border rounded-md">
                       {paymentsLoading ? (
                         <div className="p-3 text-sm text-muted-foreground">
@@ -632,7 +646,9 @@ export default function ContratosActivos() {
                             </tr>
                           </thead>
                           <tbody>
-                            {paymentsList.map((p) => (
+                            {filteredPaymentsList.length === 0 ? (
+                              <tr><td colSpan={3} className="p-3 text-center text-sm text-muted-foreground">No se encontraron pagos.</td></tr>
+                            ) : filteredPaymentsList.map((p) => (
                               <tr key={p.id} className="border-t">
                                 <td className="px-3 py-2 align-top">
                                   {p.fecha_de_creacion

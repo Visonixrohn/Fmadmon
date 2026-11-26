@@ -19,6 +19,8 @@ export function ReservationsPage() {
   const [products, setProducts] = useState<any[]>([]);
   const [stockByProduct, setStockByProduct] = useState<Map<string, number>>(new Map());
   const [filter, setFilter] = useState("active");
+  const [orderSearch, setOrderSearch] = useState("");
+  const [manualSearch, setManualSearch] = useState("");
   const [open, setOpen] = useState(false);
   const [customerName, setCustomerName] = useState("");
   const [customerPhone, setCustomerPhone] = useState("");
@@ -92,8 +94,20 @@ export function ReservationsPage() {
     else { toast({ title: "Reserva cancelada; el stock quedó liberado" }); await load(); }
   };
 
-  const visibleOrders = orders.filter((order) => filter === "all" || (filter === "active" ? ["pending", "confirmed"].includes(order.status) : order.status === filter));
-  const visibleManual = manual.filter((reservation) => filter === "all" || (filter === "active" ? reservation.status === "active" : reservation.status === filter));
+  const visibleOrders = orders.filter((order) => {
+    const matchesStatus = filter === "all" || (filter === "active" ? ["pending", "confirmed"].includes(order.status) : order.status === filter);
+    const query = orderSearch.trim().toLowerCase();
+    const matchesSearch = [order.order_number, order.customer_name, order.customer_phone, order.total, ...(order.web_order_items || []).map((item: any) => item.product_name)]
+      .some((value) => String(value ?? "").toLowerCase().includes(query));
+    return matchesStatus && matchesSearch;
+  });
+  const visibleManual = manual.filter((reservation) => {
+    const matchesStatus = filter === "all" || (filter === "active" ? reservation.status === "active" : reservation.status === filter);
+    const query = manualSearch.trim().toLowerCase();
+    const matchesSearch = [reservation.product_name, reservation.customer_name, reservation.customer_phone, reservation.quantity, reservation.reservation_date, reservation.status]
+      .some((value) => String(value ?? "").toLowerCase().includes(query));
+    return matchesStatus && matchesSearch;
+  });
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -113,6 +127,7 @@ export function ReservationsPage() {
         <div className="grid gap-6 xl:grid-cols-2">
           <section className="space-y-3">
             <h2 className="font-semibold">Pedidos web</h2>
+            <Input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Buscar pedidos web..." aria-label="Buscar pedidos web" />
             {visibleOrders.length === 0 ? <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No hay pedidos web en este filtro.</CardContent></Card> : visibleOrders.map((order) => (
               <Card key={order.id}><CardContent className="space-y-3 pt-5">
                 <div className="flex justify-between gap-3"><div><p className="font-medium">{order.order_number} · {order.customer_name}</p><p className="text-sm text-muted-foreground">{order.customer_phone}</p></div><div className="text-right"><span className="rounded-full bg-muted px-2 py-1 text-xs">{order.status === "confirmed" ? "Reservado" : "Pendiente"}</span><p className="mt-1 font-semibold">{currency(order.total)}</p></div></div>
@@ -126,6 +141,7 @@ export function ReservationsPage() {
           </section>
           <section className="space-y-3">
             <h2 className="font-semibold">Apartados manuales</h2>
+            <Input type="search" value={manualSearch} onChange={(event) => setManualSearch(event.target.value)} placeholder="Buscar apartados manuales..." aria-label="Buscar apartados manuales" />
             {visibleManual.length === 0 ? <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No hay reservas manuales en este filtro.</CardContent></Card> : visibleManual.map((reservation) => (
               <Card key={reservation.id}><CardContent className="flex flex-wrap items-start justify-between gap-3 pt-5">
                 <div><p className="font-medium">{reservation.product_name} × {reservation.quantity}</p><p className="text-sm text-muted-foreground">{reservation.customer_name}{reservation.customer_phone ? ` · ${reservation.customer_phone}` : ""}</p><p className="text-xs text-muted-foreground">Fecha: {reservation.reservation_date} · Lotes apartados: {(reservation.batch_allocations || []).length}</p><span className={`mt-2 inline-block text-xs ${reservation.status === "active" ? "text-green-700" : "text-muted-foreground"}`}>{reservation.status === "active" ? "Activa" : "Cancelada"}</span></div>
@@ -171,12 +187,27 @@ const emptyCustomOrder = (): CustomOrderForm => ({ customer_name: "", customer_p
 export function CustomOrdersPage() {
   const { toast } = useToast();
   const [orders, setOrders] = useState<any[]>([]);
+  const [searchQuery, setSearchQuery] = useState("");
   const [loading, setLoading] = useState(true);
   const [open, setOpen] = useState(false);
   const [editing, setEditing] = useState<any>(null);
   const [form, setForm] = useState<CustomOrderForm>(emptyCustomOrder());
   const [saving, setSaving] = useState(false);
   const potentialTotal = useMemo(() => orders.filter((order) => order.status !== "rejected").reduce((sum, order) => sum + Number(order.order_value || 0), 0), [orders]);
+  const filteredOrders = orders.filter((order) =>
+    [
+      order.customer_name,
+      order.customer_phone,
+      order.design,
+      order.fragrance,
+      order.color,
+      order.quantity,
+      order.order_value,
+      order.status,
+    ].some((value) =>
+      String(value ?? "").toLowerCase().includes(searchQuery.trim().toLowerCase()),
+    ),
+  );
 
   const load = async () => {
     setLoading(true);
@@ -249,10 +280,11 @@ export function CustomOrdersPage() {
         <Button onClick={() => edit()}>Nuevo pedido</Button>
       </div>
       <Card><CardContent className="flex flex-wrap items-center justify-between gap-3 pt-6"><div><p className="text-sm text-muted-foreground">Valor potencial de pedidos no rechazados</p><p className="text-2xl font-bold">{currency(potentialTotal)}</p></div><span className="text-sm text-muted-foreground">{orders.filter((order) => order.status !== "rejected").length} pedido(s) activos</span></CardContent></Card>
-      <Card><CardHeader><CardTitle>Encargos personalizados</CardTitle></CardHeader><CardContent className="overflow-x-auto">
-        {loading ? <p className="text-sm text-muted-foreground">Cargando pedidos...</p> : orders.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay pedidos a crear.</p> : (
+      <Card><CardHeader><CardTitle>Encargos personalizados</CardTitle></CardHeader><CardContent className="space-y-4 overflow-x-auto">
+        <Input type="search" value={searchQuery} onChange={(event) => setSearchQuery(event.target.value)} placeholder="Buscar encargos..." aria-label="Buscar encargos personalizados" className="max-w-sm" />
+        {loading ? <p className="text-sm text-muted-foreground">Cargando pedidos...</p> : orders.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay pedidos a crear.</p> : filteredOrders.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No se encontraron encargos.</p> : (
           <table className="w-full text-sm"><thead><tr className="border-b text-left">{["Cliente", "Diseño", "Fragancia", "Color", "Cantidad", "Valor", "Estado", "Acciones"].map((head) => <th key={head} className="px-2 py-3">{head}</th>)}</tr></thead>
-            <tbody>{orders.map((order) => <tr key={order.id} className="border-b last:border-0"><td className="px-2 py-3">{order.customer_name}<br /><span className="text-xs text-muted-foreground">{order.customer_phone}</span></td><td className="px-2 py-3">{order.design}</td><td className="px-2 py-3">{order.fragrance}</td><td className="px-2 py-3">{order.color}</td><td className="px-2 py-3">{order.quantity}</td><td className="px-2 py-3">{currency(order.order_value)}</td><td className="px-2 py-3"><Select value={order.status} onValueChange={(status) => updateStatus(order, status)}><SelectTrigger className="w-36"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pendiente</SelectItem><SelectItem value="created">Creado</SelectItem><SelectItem value="rejected">Rechazado</SelectItem></SelectContent></Select></td><td className="px-2 py-3"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => edit(order)}>Editar</Button><Button size="sm" variant="destructive" onClick={() => remove(order)}>Eliminar</Button></div></td></tr>)}</tbody>
+            <tbody>{filteredOrders.map((order) => <tr key={order.id} className="border-b last:border-0"><td className="px-2 py-3">{order.customer_name}<br /><span className="text-xs text-muted-foreground">{order.customer_phone}</span></td><td className="px-2 py-3">{order.design}</td><td className="px-2 py-3">{order.fragrance}</td><td className="px-2 py-3">{order.color}</td><td className="px-2 py-3">{order.quantity}</td><td className="px-2 py-3">{currency(order.order_value)}</td><td className="px-2 py-3"><Select value={order.status} onValueChange={(status) => updateStatus(order, status)}><SelectTrigger className="w-36"><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pendiente</SelectItem><SelectItem value="created">Creado</SelectItem><SelectItem value="rejected">Rechazado</SelectItem></SelectContent></Select></td><td className="px-2 py-3"><div className="flex gap-2"><Button size="sm" variant="outline" onClick={() => edit(order)}>Editar</Button><Button size="sm" variant="destructive" onClick={() => remove(order)}>Eliminar</Button></div></td></tr>)}</tbody>
           </table>
         )}
       </CardContent></Card>

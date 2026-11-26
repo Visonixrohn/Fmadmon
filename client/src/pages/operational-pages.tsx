@@ -241,6 +241,7 @@ export function WebOrdersPage() {
   const { toast } = useToast();
   const [orders, setOrders] = useState<any[]>([]);
   const [statusFilter, setStatusFilter] = useState("all");
+  const [orderSearch, setOrderSearch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentStatus, setPaymentStatus] = useState("paid");
   const [loading, setLoading] = useState(true);
@@ -285,7 +286,20 @@ export function WebOrdersPage() {
     }
   };
 
-  const visible = statusFilter === "all" ? orders : orders.filter((order) => order.status === statusFilter);
+  const visible = orders.filter((order) => {
+    const matchesStatus = statusFilter === "all" || order.status === statusFilter;
+    const query = orderSearch.trim().toLowerCase();
+    const matchesSearch = [
+      order.order_number,
+      order.customer_name,
+      order.customer_phone,
+      order.customer_email,
+      order.delivery_address,
+      order.total,
+      ...(order.web_order_items || []).map((item: any) => item.product_name),
+    ].some((value) => String(value ?? "").toLowerCase().includes(query));
+    return matchesStatus && matchesSearch;
+  });
   const statusNames: Record<string, string> = { pending: "Pendiente", confirmed: "Reservado", cancelled: "Cancelado", completed: "Entregado" };
 
   return (
@@ -320,6 +334,7 @@ export function WebOrdersPage() {
             </Select>
           </label>
           <span className="pb-2 text-sm text-muted-foreground">{visible.length} pedido(s)</span>
+          <Input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Buscar pedidos..." aria-label="Buscar pedidos web" className="w-full max-w-sm" />
         </CardContent>
       </Card>
       {loading ? <p className="py-10 text-center text-muted-foreground">Cargando pedidos...</p> : visible.length === 0 ? (
@@ -380,6 +395,7 @@ type RecipeLine = { itemId: string; quantity: string };
 export function RecipeManagementPage() {
   const { toast } = useToast();
   const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [recipeSearch, setRecipeSearch] = useState("");
   const [materials, setMaterials] = useState<InventoryChoice[]>([]);
   const [indirects, setIndirects] = useState<InventoryChoice[]>([]);
   const [utensils, setUtensils] = useState<InventoryChoice[]>([]);
@@ -494,6 +510,10 @@ export function RecipeManagementPage() {
   };
 
   const margin = (price: string) => Number(price) > 0 ? ((Number(price) - calculated.unit) / Number(price)) * 100 : null;
+  const filteredRecipes = recipes.filter((recipe) =>
+    [recipe.name, recipe.batch_size, recipe.soap_weight, recipe.price_detail, recipe.price_wholesale, recipe.price_event]
+      .some((value) => String(value ?? "").toLowerCase().includes(recipeSearch.trim().toLowerCase())),
+  );
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -503,12 +523,15 @@ export function RecipeManagementPage() {
       <Card>
         <CardHeader><CardTitle>Recetas guardadas</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
+          <Input type="search" value={recipeSearch} onChange={(event) => setRecipeSearch(event.target.value)} placeholder="Buscar recetas..." aria-label="Buscar recetas" className="mb-4 max-w-sm" />
           {loading ? <p className="text-sm text-muted-foreground">Cargando recetas...</p> : recipes.length === 0 ? (
             <p className="py-6 text-center text-sm text-muted-foreground">Aún no hay recetas.</p>
+          ) : filteredRecipes.length === 0 ? (
+            <p className="py-6 text-center text-sm text-muted-foreground">No se encontraron recetas.</p>
           ) : (
             <table className="w-full text-sm">
               <thead><tr className="border-b text-left">{["Receta", "Lote base", "Peso por barra", "Detalle", "Mayorista", "Eventos", "Acciones"].map((column) => <th key={column} className="px-2 py-3">{column}</th>)}</tr></thead>
-              <tbody>{recipes.map((recipe) => (
+              <tbody>{filteredRecipes.map((recipe) => (
                 <tr key={recipe.id} className="border-b last:border-0">
                   <td className="px-2 py-3 font-medium">{recipe.name}</td><td className="px-2 py-3">{recipe.batch_size}</td><td className="px-2 py-3">{recipe.soap_weight} g</td>
                   <td className="px-2 py-3">{currency(recipe.price_detail)}</td><td className="px-2 py-3">{currency(recipe.price_wholesale)}</td><td className="px-2 py-3">{currency(recipe.price_event)}</td>
@@ -590,12 +613,14 @@ export function ProductionPage() {
   const [productBatchLinks, setProductBatchLinks] = useState<any[]>([]);
   const [batchRecipes, setBatchRecipes] = useState<any[]>([]);
   const [batches, setBatches] = useState<any[]>([]);
+  const [batchSearch, setBatchSearch] = useState("");
   const [recipeId, setRecipeId] = useState("");
   const [webProductId, setWebProductId] = useState("none");
   const [quantity, setQuantity] = useState("");
   const [code, setCode] = useState("");
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [productionDialogOpen, setProductionDialogOpen] = useState(false);
 
   const load = async () => {
     setLoading(true);
@@ -639,6 +664,7 @@ export function ProductionPage() {
     }
     toast({ title: "Lote producido; los inventarios fueron actualizados", description: `Costo del lote: ${currency(data?.total_cost)}` });
     setCode(""); setQuantity(""); setWebProductId("none");
+    setProductionDialogOpen(false);
     await load();
   };
 
@@ -651,13 +677,20 @@ export function ProductionPage() {
     const linkedBatch = batchRecipes.find((batch) => batch.id === link.batch_id);
     return linkedBatch && linkedBatch.recipe_id !== recipeId;
   }));
+  const filteredBatches = batches.filter((batch) =>
+    [batch.batch_date, batch.code, batch.recipe_name, batch.quantity, batch.total_cost, batch.unit_cost]
+      .some((value) => String(value ?? "").toLowerCase().includes(batchSearch.trim().toLowerCase())),
+  );
 
   return (
     <div className="space-y-6 p-4 md:p-6">
-      <PageTitle title="Producción" description="Registra lotes; Supabase valida inventario y descuenta consumos dentro de una transacción." />
-      <Card>
-        <CardHeader><CardTitle>Registrar lote producido</CardTitle></CardHeader>
-        <CardContent className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
+      <PageTitle title="Producción" description="Registra lotes; Supabase valida inventario y descuenta consumos dentro de una transacción.">
+        <Button onClick={() => setProductionDialogOpen(true)} disabled={loading}>Registrar lote producido</Button>
+      </PageTitle>
+      <Dialog open={productionDialogOpen} onOpenChange={setProductionDialogOpen}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar lote producido</DialogTitle></DialogHeader>
+          <div className="grid gap-4 sm:grid-cols-2">
           <label className="space-y-1.5 text-sm">Receta
             <Select value={recipeId} onValueChange={selectRecipe}><SelectTrigger><SelectValue placeholder="Selecciona receta" /></SelectTrigger><SelectContent>{recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>{recipe.name}</SelectItem>)}</SelectContent></Select>
           </label>
@@ -666,16 +699,21 @@ export function ProductionPage() {
           <label className="space-y-1.5 text-sm">Producto web que abastecer
             <Select value={webProductId} onValueChange={setWebProductId}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">No vincular</SelectItem>{compatibleProducts.map((product) => <SelectItem key={product.id} value={product.id}>{product.name}{product.active ? "" : " (inactivo)"}</SelectItem>)}</SelectContent></Select>
           </label>
-          <div className="sm:col-span-2 lg:col-span-4 flex justify-end"><Button disabled={saving || loading} onClick={submit}>{saving ? "Validando inventario..." : "Registrar producción"}</Button></div>
-        </CardContent>
-      </Card>
+          <div className="sm:col-span-2 flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setProductionDialogOpen(false)} disabled={saving}>Cancelar</Button>
+            <Button disabled={saving || loading} onClick={submit}>{saving ? "Validando inventario..." : "Registrar producción"}</Button>
+          </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Card>
         <CardHeader><CardTitle>Lotes recientes</CardTitle></CardHeader>
         <CardContent className="overflow-x-auto">
+          <Input type="search" value={batchSearch} onChange={(event) => setBatchSearch(event.target.value)} placeholder="Buscar lotes..." aria-label="Buscar lotes" className="mb-4 max-w-sm" />
           {loading ? <p className="text-sm text-muted-foreground">Cargando lotes...</p> : (
-            <table className="w-full text-sm">
+            filteredBatches.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">{batchSearch.trim() ? "No se encontraron lotes." : "No hay lotes registrados."}</p> : <table className="w-full text-sm">
               <thead><tr className="border-b text-left">{["Fecha", "Lote", "Receta", "Unidades", "Costo total", "Costo/barra"].map((head) => <th key={head} className="px-2 py-3">{head}</th>)}</tr></thead>
-              <tbody>{batches.map((batch) => <tr key={batch.id} className="border-b last:border-0"><td className="px-2 py-3">{batch.batch_date}</td><td className="px-2 py-3">{batch.code}</td><td className="px-2 py-3">{batch.recipe_name}</td><td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{currency(batch.total_cost)}</td><td className="px-2 py-3">{currency(batch.unit_cost)}</td></tr>)}</tbody>
+              <tbody>{filteredBatches.map((batch) => <tr key={batch.id} className="border-b last:border-0"><td className="px-2 py-3">{batch.batch_date}</td><td className="px-2 py-3">{batch.code}</td><td className="px-2 py-3">{batch.recipe_name}</td><td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{currency(batch.total_cost)}</td><td className="px-2 py-3">{currency(batch.unit_cost)}</td></tr>)}</tbody>
             </table>
           )}
         </CardContent>
@@ -848,6 +886,7 @@ export function FinancePage() {
   const [indirects, setIndirects] = useState<any[]>([]);
   const [from, setFrom] = useState(`${today().slice(0, 8)}01`);
   const [to, setTo] = useState(today());
+  const [transactionSearch, setTransactionSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [incomeDialogOpen, setIncomeDialogOpen] = useState(false);
   const [savingIncome, setSavingIncome] = useState(false);
@@ -947,6 +986,10 @@ export function FinancePage() {
       stockValue, equity, transactionRows,
     };
   }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, from, to]);
+  const filteredTransactions = report.transactionRows.filter((item) =>
+    [item.date, item.type, item.description, item.status, item.amount]
+      .some((value) => String(value ?? "").toLowerCase().includes(transactionSearch.trim().toLowerCase())),
+  );
 
   const saveIncome = async () => {
     if (!incomeForm.concept.trim() || Number(incomeForm.amount) <= 0 || !incomeForm.income_date) {
@@ -1014,10 +1057,11 @@ export function FinancePage() {
           <Card>
             <CardHeader><CardTitle>Movimientos del período</CardTitle></CardHeader>
             <CardContent className="overflow-x-auto">
-              {report.transactionRows.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No hay ventas, ingresos, gastos ni compras en el período seleccionado.</p> : (
+              <Input type="search" value={transactionSearch} onChange={(event) => setTransactionSearch(event.target.value)} placeholder="Buscar movimientos..." aria-label="Buscar movimientos del período" className="mb-4 max-w-sm" />
+              {report.transactionRows.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No hay ventas, ingresos, gastos ni compras en el período seleccionado.</p> : filteredTransactions.length === 0 ? <p className="py-5 text-center text-sm text-muted-foreground">No se encontraron movimientos.</p> : (
                 <table className="w-full text-sm">
                   <thead><tr className="border-b text-left">{["Fecha", "Tipo", "Concepto", "Estado", "Importe"].map((heading) => <th key={heading} className="px-2 py-3">{heading}</th>)}</tr></thead>
-                  <tbody>{report.transactionRows.map((item, index) => <tr key={`${item.type}-${item.date}-${index}`} className="border-b last:border-0"><td className="px-2 py-3">{item.date}</td><td className="px-2 py-3">{item.type}</td><td className="px-2 py-3">{item.description}</td><td className="px-2 py-3">{item.status === "paid" ? "Pagado" : item.status === "lost" ? "Incobrable" : "Pendiente"}</td><td className={`px-2 py-3 text-right font-medium ${item.amount < 0 ? "text-destructive" : ""}`}>{currency(item.amount)}</td></tr>)}</tbody>
+                  <tbody>{filteredTransactions.map((item, index) => <tr key={`${item.type}-${item.date}-${index}`} className="border-b last:border-0"><td className="px-2 py-3">{item.date}</td><td className="px-2 py-3">{item.type}</td><td className="px-2 py-3">{item.description}</td><td className="px-2 py-3">{item.status === "paid" ? "Pagado" : item.status === "lost" ? "Incobrable" : "Pendiente"}</td><td className={`px-2 py-3 text-right font-medium ${item.amount < 0 ? "text-destructive" : ""}`}>{currency(item.amount)}</td></tr>)}</tbody>
                 </table>
               )}
             </CardContent>

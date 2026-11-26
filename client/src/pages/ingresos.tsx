@@ -79,6 +79,7 @@ export default function IngresosPage() {
 
   // Vista activa: null = lista de proyectos, string = id de proyecto seleccionado
   const [selectedProyecto, setSelectedProyecto] = useState<string | null>(null);
+  const [movementSearch, setMovementSearch] = useState("");
 
   // Modal nuevo ingreso
   const [modalOpen, setModalOpen] = useState(false);
@@ -219,6 +220,11 @@ export default function IngresosPage() {
   const activeGroup = selectedProyecto
     ? (groups[selectedProyecto] ?? null)
     : null;
+  const filteredMovements = (activeGroup?.ingresos ?? []).filter((ingreso) =>
+    [ingreso.fecha, ingreso.referencia, ingreso.monto].some((value) =>
+      String(value ?? "").toLowerCase().includes(movementSearch.trim().toLowerCase()),
+    ),
+  );
 
   const formatFecha = (fecha: string) => {
     if (!fecha) return "-";
@@ -413,11 +419,23 @@ export default function IngresosPage() {
                 Movimientos
               </CardTitle>
             </CardHeader>
-            <CardContent className="p-0">
-              {activeGroup.ingresos.length === 0 ? (
+            <CardContent className="space-y-3">
+              <Input
+                type="search"
+                value={movementSearch}
+                onChange={(event) => setMovementSearch(event.target.value)}
+                placeholder="Buscar movimientos..."
+                aria-label="Buscar movimientos de ingresos"
+                className="max-w-sm"
+              />
+              {filteredMovements.length === 0 ? (
                 <div className="py-12 text-center text-muted-foreground">
                   <TrendingUp className="h-10 w-10 mx-auto mb-3 opacity-30" />
-                  <p>Sin ingresos en este proyecto</p>
+                  <p>
+                    {movementSearch.trim()
+                      ? "No se encontraron movimientos."
+                      : "Sin ingresos en este proyecto"}
+                  </p>
                 </div>
               ) : (
                 <Table>
@@ -430,7 +448,7 @@ export default function IngresosPage() {
                     </TableRow>
                   </TableHeader>
                   <TableBody>
-                    {activeGroup.ingresos.map((ing, idx) => (
+                    {filteredMovements.map((ing) => (
                       <TableRow key={ing.id}>
                         <TableCell className="text-sm text-muted-foreground whitespace-nowrap">
                           {formatFecha(ing.fecha)}
@@ -465,7 +483,12 @@ export default function IngresosPage() {
                         Total
                       </TableCell>
                       <TableCell className="text-right text-green-600">
-                        {formatCurrency(activeGroup.total)}
+                        {formatCurrency(
+                          filteredMovements.reduce(
+                            (sum, ingreso) => sum + Number(ingreso.monto ?? 0),
+                            0,
+                          ),
+                        )}
                       </TableCell>
                       <TableCell />
                     </TableRow>

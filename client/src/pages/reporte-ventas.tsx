@@ -67,6 +67,7 @@ export default function ReporteVentas() {
     return fechaLocal(d);
   });
   const [fechaHasta, setFechaHasta] = useState(() => fechaLocal());
+  const [searchQuery, setSearchQuery] = useState("");
 
   const {
     data: facturas = [],
@@ -88,6 +89,20 @@ export default function ReporteVentas() {
     },
   });
 
+  const filteredFacturas = facturas.filter((factura: any) =>
+    [
+      factura.numero_factura,
+      factura.fecha_emision,
+      factura.cliente_nombre,
+      factura.estado,
+      factura.subtotal,
+      factura.isv_15,
+      factura.isv_18,
+      factura.total,
+    ].some((value) =>
+      String(value ?? "").toLowerCase().includes(searchQuery.trim().toLowerCase()),
+    ),
+  );
   const porMes = agruparPorMes(facturas);
 
   const totales = facturas.reduce(
@@ -270,6 +285,14 @@ export default function ReporteVentas() {
           <CardTitle className="text-base">Detalle de Facturas</CardTitle>
         </CardHeader>
         <CardContent className="overflow-x-auto">
+          <Input
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder="Buscar facturas..."
+            aria-label="Buscar facturas"
+            className="mb-4 max-w-sm"
+          />
           <Table>
             <TableHeader>
               <TableRow>
@@ -284,17 +307,19 @@ export default function ReporteVentas() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {facturas.length === 0 ? (
+              {filteredFacturas.length === 0 ? (
                 <TableRow>
                   <TableCell
                     colSpan={8}
                     className="text-center text-muted-foreground py-10"
                   >
-                    Sin facturas en el período seleccionado
+                    {searchQuery.trim()
+                      ? "No se encontraron facturas."
+                      : "Sin facturas en el período seleccionado"}
                   </TableCell>
                 </TableRow>
               ) : (
-                facturas.map((f: any) => (
+                filteredFacturas.map((f: any) => (
                   <TableRow key={f.id}>
                     <TableCell className="font-mono text-sm">
                       {f.numero_factura}

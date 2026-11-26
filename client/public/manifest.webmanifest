@@ -1,25 +1,17 @@
 {
-  "name": "Visonixro - Panel de Administracion",
-  "short_name": "Visonixro",
+  "name": "Fragancia y miel",
+  "short_name": "Fragancia y miel",
   "scope": "/",
   "start_url": "/",
   "display": "standalone",
   "background_color": "#ffffff",
   "theme_color": "#0ea5a4",
-  "description": "Panel administrativo para gestión de clientes, pagos y suscripciones.",
+  "description": "Aplicación de gestión de Fragancia y miel.",
   "icons": [
     {
       "src": "/vsr.png",
-      "sizes": "192x192",
-      "type": "image/png"
-    ,
-      "purpose": "any maskable"
-    },
-    {
-      "src": "/vsr.png",
-      "sizes": "512x512",
-      "type": "image/png"
-    ,
+      "sizes": "2688x2688",
+      "type": "image/png",
       "purpose": "any maskable"
     }
   ]

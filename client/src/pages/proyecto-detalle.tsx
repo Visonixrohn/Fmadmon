@@ -1,6 +1,7 @@
 import React, { useEffect, useState } from "react";
 import { useRoute } from "wouter";
 import { Card, CardContent } from "@/components/ui/card";
+import { Input } from "@/components/ui/input";
 import {
   Table,
   TableHeader,
@@ -18,8 +19,13 @@ export default function ProyectoDetalle() {
   const id = params?.id as string | undefined;
   const [proyecto, setProyecto] = useState<any | null>(null);
   const [clientes, setClientes] = useState<any[]>([]);
+  const [clientSearch, setClientSearch] = useState("");
   const [loading, setLoading] = useState(true);
   const [, setLocation] = useLocation();
+  const filteredClients = clientes.filter((client) =>
+    [client.nombre, client.id, ...(client.tipos || [])]
+      .some((value) => String(value ?? "").toLowerCase().includes(clientSearch.trim().toLowerCase())),
+  );
 
   useEffect(() => {
     async function load() {
@@ -130,6 +136,14 @@ export default function ProyectoDetalle() {
                 <h2 className="text-lg font-semibold mb-3">
                   Clientes que adquirieron este proyecto
                 </h2>
+                <Input
+                  type="search"
+                  value={clientSearch}
+                  onChange={(event) => setClientSearch(event.target.value)}
+                  placeholder="Buscar clientes..."
+                  aria-label="Buscar clientes de este proyecto"
+                  className="mb-4 max-w-sm"
+                />
                 <div className="overflow-auto">
                   <Table>
                     <TableHeader>
@@ -140,7 +154,13 @@ export default function ProyectoDetalle() {
                       </TableRow>
                     </TableHeader>
                     <TableBody>
-                      {clientes.map((cl) => (
+                      {filteredClients.length === 0 ? (
+                        <TableRow>
+                          <TableCell colSpan={3} className="py-6 text-center text-sm text-muted-foreground">
+                            No se encontraron clientes.
+                          </TableCell>
+                        </TableRow>
+                      ) : filteredClients.map((cl) => (
                         <TableRow
                           key={cl.id}
                           className="cursor-pointer"

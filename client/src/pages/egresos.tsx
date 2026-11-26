@@ -51,6 +51,7 @@ export default function EgresosPage() {
   const [categoryInput, setCategoryInput] = useState("");
   const [categoryFilter, setCategoryFilter] = useState("");
   const [categoryFilterText, setCategoryFilterText] = useState("");
+  const [searchQuery, setSearchQuery] = useState("");
 
   const { toast } = useToast();
   const queryClient = useQueryClient();
@@ -119,6 +120,15 @@ export default function EgresosPage() {
     (sum, e) => sum + Number(e.monto || 0),
     0
   );
+  const filteredEgresos = (egresos || []).filter((egreso) => {
+    const categoryName =
+      (categories || []).find((category: any) => category.id === egreso.categoria_id)
+        ?.nombre || "";
+    return [egreso.fecha, egreso.motivo, categoryName, egreso.monto]
+      .some((value) =>
+        String(value ?? "").toLowerCase().includes(searchQuery.trim().toLowerCase()),
+      );
+  });
 
   // Mutación para crear egreso
   const createEgresoMutation = useMutation({
@@ -364,12 +374,20 @@ export default function EgresosPage() {
         <CardHeader>
           <CardTitle>Historial de Egresos</CardTitle>
         </CardHeader>
-        <CardContent>
+        <CardContent className="space-y-4">
+          <Input
+            type="search"
+            value={searchQuery}
+            onChange={(event) => setSearchQuery(event.target.value)}
+            placeholder="Buscar egresos..."
+            aria-label="Buscar egresos"
+            className="max-w-sm"
+          />
           {isLoading ? (
             <div className="text-center py-8 text-muted-foreground">
               Cargando egresos...
             </div>
-          ) : egresos && egresos.length > 0 ? (
+          ) : filteredEgresos.length > 0 ? (
             <Table>
               <TableHeader>
                 <TableRow>
@@ -380,7 +398,7 @@ export default function EgresosPage() {
                 </TableRow>
               </TableHeader>
               <TableBody>
-                {egresos.map((egreso) => (
+                {filteredEgresos.map((egreso) => (
                   <TableRow
                     key={egreso.id}
                     className="cursor-pointer hover:bg-muted/50"
@@ -405,7 +423,11 @@ export default function EgresosPage() {
           ) : (
             <div className="text-center py-8 text-muted-foreground">
               <TrendingDown className="h-12 w-12 mx-auto mb-3 opacity-50" />
-              <p>No hay egresos registrados</p>
+              <p>
+                {searchQuery.trim()
+                  ? "No se encontraron egresos."
+                  : "No hay egresos registrados"}
+              </p>
             </div>
           )}
         </CardContent>

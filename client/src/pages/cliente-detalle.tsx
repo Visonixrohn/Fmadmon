@@ -18,6 +18,7 @@ import {
   DialogDescription,
 } from "@/components/ui/dialog";
 import { Button } from "@/components/ui/button";
+import { Input } from "@/components/ui/input";
 import { Badge } from "@/components/ui/badge";
 import { supabase } from "@/lib/supabase";
 import { formatCurrency, formatDate } from "@/lib/utils";
@@ -51,6 +52,7 @@ export default function ClienteDetalle() {
   const [confirmUpdateOpen, setConfirmUpdateOpen] = useState(false);
   const [contractPayments, setContractPayments] = useState<any[]>([]);
   const [contractPaymentsLoading, setContractPaymentsLoading] = useState(false);
+  const [contractPaymentsSearch, setContractPaymentsSearch] = useState("");
 
   // Estados para modales de suscripciones
   const [selectedSuscripcion, setSelectedSuscripcion] = useState<any | null>(
@@ -60,6 +62,7 @@ export default function ClienteDetalle() {
   const [suscripcionPayments, setSuscripcionPayments] = useState<any[]>([]);
   const [suscripcionPaymentsLoading, setSuscripcionPaymentsLoading] =
     useState(false);
+  const [suscripcionPaymentsSearch, setSuscripcionPaymentsSearch] = useState("");
   const [isEditingSuscripcion, setIsEditingSuscripcion] = useState(false);
   const [editingMensualidad, setEditingMensualidad] = useState("");
   const [editingProximaFecha, setEditingProximaFecha] = useState("");
@@ -74,6 +77,10 @@ export default function ClienteDetalle() {
   >(null);
   const [selectedReferenciaForCobro, setSelectedReferenciaForCobro] =
     useState<any>(null);
+  const [contractsSearch, setContractsSearch] = useState("");
+  const [subscriptionsSearch, setSubscriptionsSearch] = useState("");
+  const [paymentsSearch, setPaymentsSearch] = useState("");
+  const [overdueSearch, setOverdueSearch] = useState("");
 
   useEffect(() => {
     async function load() {
@@ -134,6 +141,7 @@ export default function ClienteDetalle() {
   // Funciones para el modal de contratos
   async function openContractModal(contract: any) {
     setSelectedContract(contract);
+    setContractPaymentsSearch("");
     const val = contract?.proximo_pago
       ? new Date(contract.proximo_pago).toISOString().slice(0, 16)
       : "";
@@ -201,6 +209,7 @@ export default function ClienteDetalle() {
   // Funciones para el modal de suscripciones
   async function openSuscripcionModal(suscripcion: any) {
     setSelectedSuscripcion(suscripcion);
+    setSuscripcionPaymentsSearch("");
     setEditingMensualidad(String(suscripcion?.mensualidad ?? ""));
     const fechaVal = suscripcion?.proxima_fecha_de_pago
       ? new Date(suscripcion.proxima_fecha_de_pago).toISOString().slice(0, 10)
@@ -375,6 +384,34 @@ export default function ClienteDetalle() {
       suscripcionId: s.id,
     });
   });
+  const filteredActiveContracts = contratosWithRestante
+    .filter((contract: any) => contract.estado === "activo")
+    .filter((contract: any) =>
+      [contract.proyecto, contract.monto_total, contract.restante, contract.proximo_pago]
+        .some((value) => String(value ?? "").toLowerCase().includes(contractsSearch.trim().toLowerCase())),
+    );
+  const filteredActiveSubscriptions = suscripciones
+    .filter((subscription: any) => subscription.is_active)
+    .filter((subscription: any) =>
+      [subscription.proyecto, subscription.mensualidad, subscription.proxima_fecha_de_pago]
+        .some((value) => String(value ?? "").toLowerCase().includes(subscriptionsSearch.trim().toLowerCase())),
+    );
+  const filteredPayments = pagosRealizados.filter((payment: any) =>
+    [payment.fecha_de_creacion, payment.created_at, payment.tipo, payment.proyecto, payment.monto, payment.notas]
+      .some((value) => String(value ?? "").toLowerCase().includes(paymentsSearch.trim().toLowerCase())),
+  );
+  const filteredOverdue = vencimientos.filter((payment: any) =>
+    [payment.fecha, payment.tipo, payment.proyecto, payment.monto]
+      .some((value) => String(value ?? "").toLowerCase().includes(overdueSearch.trim().toLowerCase())),
+  );
+  const filteredContractPayments = contractPayments.filter((payment: any) =>
+    [payment.fecha_de_creacion, payment.created_at, payment.monto, payment.notas]
+      .some((value) => String(value ?? "").toLowerCase().includes(contractPaymentsSearch.trim().toLowerCase())),
+  );
+  const filteredSubscriptionPayments = suscripcionPayments.filter((payment: any) =>
+    [payment.fecha_de_creacion, payment.created_at, payment.monto, payment.notas]
+      .some((value) => String(value ?? "").toLowerCase().includes(suscripcionPaymentsSearch.trim().toLowerCase())),
+  );
 
   if (!id) return <div className="p-6">ID de cliente no proporcionado.</div>;
 
@@ -571,12 +608,13 @@ export default function ClienteDetalle() {
                   <CardTitle>Contratos activos</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {contratosWithRestante.filter(
-                    (c: any) => c.estado === "activo"
-                  ).length === 0 ? (
+                  <Input type="search" value={contractsSearch} onChange={(event) => setContractsSearch(event.target.value)} placeholder="Buscar contratos..." aria-label="Buscar contratos activos" className="mb-3" />
+                  {contratosWithRestante.filter((c: any) => c.estado === "activo").length === 0 ? (
                     <div className="text-sm text-muted-foreground">
                       No hay contratos activos
                     </div>
+                  ) : filteredActiveContracts.length === 0 ? (
+                    <div className="text-sm text-muted-foreground">No se encontraron contratos.</div>
                   ) : (
                     <div className="overflow-auto max-h-96">
                       <Table>
@@ -589,9 +627,7 @@ export default function ClienteDetalle() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {contratosWithRestante
-                            .filter((c: any) => c.estado === "activo")
-                            .map((c) => (
+                          {filteredActiveContracts.map((c) => (
                               <TableRow
                                 key={c.id}
                                 className="cursor-pointer hover:bg-muted/50"
@@ -626,11 +662,13 @@ export default function ClienteDetalle() {
                   <CardTitle>Suscripciones activas</CardTitle>
                 </CardHeader>
                 <CardContent>
-                  {suscripciones.filter((s: any) => s.is_active).length ===
-                  0 ? (
+                  <Input type="search" value={subscriptionsSearch} onChange={(event) => setSubscriptionsSearch(event.target.value)} placeholder="Buscar suscripciones..." aria-label="Buscar suscripciones activas" className="mb-3" />
+                  {suscripciones.filter((s: any) => s.is_active).length === 0 ? (
                     <div className="text-sm text-muted-foreground">
                       No hay suscripciones activas
                     </div>
+                  ) : filteredActiveSubscriptions.length === 0 ? (
+                    <div className="text-sm text-muted-foreground">No se encontraron suscripciones.</div>
                   ) : (
                     <div className="overflow-auto max-h-96">
                       <Table>
@@ -643,9 +681,7 @@ export default function ClienteDetalle() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {suscripciones
-                            .filter((s: any) => s.is_active)
-                            .map((s) => (
+                          {filteredActiveSubscriptions.map((s) => (
                               <TableRow
                                 key={s.id}
                                 className="cursor-pointer hover:bg-muted/50"
@@ -790,11 +826,14 @@ export default function ClienteDetalle() {
                 <CardHeader>
                   <CardTitle>Pagos realizados</CardTitle>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
+                  <Input type="search" value={paymentsSearch} onChange={(event) => setPaymentsSearch(event.target.value)} placeholder="Buscar pagos..." aria-label="Buscar pagos realizados" />
                   {pagosRealizados.length === 0 ? (
                     <div className="text-sm text-muted-foreground">
                       No hay pagos registrados
                     </div>
+                  ) : filteredPayments.length === 0 ? (
+                    <div className="text-sm text-muted-foreground">No se encontraron pagos.</div>
                   ) : (
                     <div className="overflow-auto max-h-96">
                       <Table>
@@ -808,7 +847,7 @@ export default function ClienteDetalle() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {pagosRealizados.map((p) => (
+                          {filteredPayments.map((p) => (
                             <TableRow key={p.id}>
                               <TableCell>
                                 {formatDate(
@@ -840,11 +879,14 @@ export default function ClienteDetalle() {
                 <CardHeader>
                   <CardTitle>Pagos vencidos</CardTitle>
                 </CardHeader>
-                <CardContent>
+                <CardContent className="space-y-3">
+                  <Input type="search" value={overdueSearch} onChange={(event) => setOverdueSearch(event.target.value)} placeholder="Buscar vencimientos..." aria-label="Buscar pagos vencidos" />
                   {vencimientos.length === 0 ? (
                     <div className="text-sm text-muted-foreground">
                       No hay vencimientos
                     </div>
+                  ) : filteredOverdue.length === 0 ? (
+                    <div className="text-sm text-muted-foreground">No se encontraron vencimientos.</div>
                   ) : (
                     <div className="overflow-auto max-h-96">
                       <Table>
@@ -857,7 +899,7 @@ export default function ClienteDetalle() {
                           </TableRow>
                         </TableHeader>
                         <TableBody>
-                          {vencimientos.map((v, idx) => (
+                          {filteredOverdue.map((v, idx) => (
                             <TableRow key={idx}>
                               <TableCell>{formatDate(v.fecha)}</TableCell>
                               <TableCell className="text-sm text-muted-foreground">
@@ -1012,6 +1054,7 @@ export default function ClienteDetalle() {
               <p className="text-sm text-muted-foreground mb-2">
                 Pagos realizados
               </p>
+              <Input type="search" value={contractPaymentsSearch} onChange={(event) => setContractPaymentsSearch(event.target.value)} placeholder="Buscar pagos del contrato..." aria-label="Buscar pagos del contrato" className="mb-2" />
               <div className="max-h-48 overflow-auto border rounded-md">
                 {contractPaymentsLoading ? (
                   <div className="p-3 text-sm text-muted-foreground">
@@ -1037,7 +1080,9 @@ export default function ClienteDetalle() {
                       </tr>
                     </thead>
                     <tbody>
-                      {contractPayments.map((p) => (
+                      {filteredContractPayments.length === 0 ? (
+                        <tr><td colSpan={3} className="p-3 text-center text-sm text-muted-foreground">No se encontraron pagos.</td></tr>
+                      ) : filteredContractPayments.map((p) => (
                         <tr key={p.id} className="border-t">
                           <td className="px-3 py-2 align-top">
                             {p.fecha_de_creacion
@@ -1246,6 +1291,7 @@ export default function ClienteDetalle() {
               <p className="text-sm text-muted-foreground mb-2">
                 Pagos realizados
               </p>
+              <Input type="search" value={suscripcionPaymentsSearch} onChange={(event) => setSuscripcionPaymentsSearch(event.target.value)} placeholder="Buscar pagos de la suscripción..." aria-label="Buscar pagos de la suscripción" className="mb-2" />
               <div className="max-h-48 overflow-auto border rounded-md">
                 {suscripcionPaymentsLoading ? (
                   <div className="p-3 text-sm text-muted-foreground">
@@ -1271,7 +1317,9 @@ export default function ClienteDetalle() {
                       </tr>
                     </thead>
                     <tbody>
-                      {suscripcionPayments.map((p) => (
+                      {filteredSubscriptionPayments.length === 0 ? (
+                        <tr><td colSpan={3} className="p-3 text-center text-sm text-muted-foreground">No se encontraron pagos.</td></tr>
+                      ) : filteredSubscriptionPayments.map((p) => (
                         <tr key={p.id} className="border-t">
                           <td className="px-3 py-2 align-top">
                             {p.fecha_de_creacion

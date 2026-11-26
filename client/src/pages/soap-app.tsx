@@ -9,6 +9,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { loadBatchStock } from "@/pages/operational-pages";
 
 type Field = {
   name: string;
@@ -238,18 +239,31 @@ export function DataPage({
 
 export function DashboardPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
+  const [soapStock, setSoapStock] = useState(0);
   const [financial, setFinancial] = useState({ sales: [] as any[], expenses: [] as any[], purchases: [] as any[], loans: [] as any[], repayments: [] as any[] });
+  const { toast } = useToast();
   useEffect(() => {
     Promise.all([
-      "materials", "indirects", "utensils", "batches", "sales", "web_orders", "expenses",
+      "batches", "sales", "web_orders", "expenses",
     ].map(async (table) => {
       let request = supabase.from(table).select("*", { count: "exact", head: true });
       if (table === "web_orders") request = request.eq("status", "pending");
       const { count } = await request;
       return [table, count || 0] as const;
     })).then((entries) => setCounts(Object.fromEntries(entries)));
+    loadBatchStock().then((inventory) => {
+      if (inventory.error) {
+        toast({ title: "No se pudo cargar el stock de jabones", description: inventory.error.message, variant: "destructive" });
+        return;
+      }
+      const linkedBatches = new Set(inventory.links.map((link: any) => link.batch_id));
+      setSoapStock(Array.from(linkedBatches).reduce(
+        (total, batchId) => total + Number(inventory.availableByBatch.get(batchId) || 0),
+        0,
+      ));
+    });
     Promise.all([
-      supabase.from("sales").select("invoice_date,total,payment_status").eq("status","issued").order("invoice_date"),
+      supabase.from("sales").select("invoice_date,total,payment_status,sale_items(quantity)").eq("status","issued").order("invoice_date"),
       supabase.from("expenses").select("expense_date,amount"),
       supabase.from("purchases").select("purchase_date,total"),
       supabase.from("business_loans").select("id,principal,loan_date"),
@@ -270,6 +284,13 @@ export function DashboardPage() {
     const repaid = financial.repayments.filter((item) => item.business_loan_id === loan.id).reduce((total, item) => total + Number(item.amount || 0), 0);
     return sum + Math.max(Number(loan.principal || 0) - repaid, 0);
   }, 0);
+  const currentMonth = new Date().toISOString().slice(0, 7);
+  const soapsSoldThisMonth = financial.sales
+    .filter((sale) => sale.invoice_date?.slice(0, 7) === currentMonth)
+    .reduce((sum, sale) => sum + (sale.sale_items || []).reduce(
+      (saleTotal: number, item: any) => saleTotal + Number(item.quantity || 0),
+      0,
+    ), 0);
   const monthlyMap: Record<string, { month: string; ventas: number; gastos: number; compras: number }> = {};
   const months = Array.from({ length: 6 }, (_, index) => {
     const date = new Date();
@@ -292,9 +313,8 @@ export function DashboardPage() {
   ];
 
   const cards = [
-    ["Materias primas", counts.materials, "Materias primas"],
-    ["Insumos indirectos", counts.indirects, "Insumos indirectos"],
-    ["Utensilios", counts.utensils, "Utensilios"],
+    ["Jabones en stock", soapStock, "Unidades disponibles"],
+    ["Jabones vendidos este mes", soapsSoldThisMonth, "Unidades vendidas"],
     ["Lotes", counts.batches, "Lotes producidos"],
     ["Ventas", counts.sales, "Comprobantes y borradores"],
     ["Pedidos web", counts.web_orders, "Pendientes sin reservar"],

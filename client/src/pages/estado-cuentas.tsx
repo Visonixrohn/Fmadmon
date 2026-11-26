@@ -55,6 +55,7 @@ export default function EstadoCuentas() {
   const [fechaDesde, setFechaDesde] = useState<string>("");
   const [fechaHasta, setFechaHasta] = useState<string>("");
   const [pagosResults, setPagosResults] = useState<any[]>([]);
+  const [tableSearch, setTableSearch] = useState("");
   const [loading, setLoading] = useState<boolean>(false);
 
   const { data: clients = [] } = useQuery({
@@ -73,6 +74,20 @@ export default function EstadoCuentas() {
       if (error) throw error;
       return Array.isArray(data) ? data : [];
     },
+  });
+  const filteredPayments = pagosResults.filter((payment: any) => {
+    const client = clients.find((item: any) => item.id === payment.cliente_id);
+    const project = projects.find((item: any) => item.id === payment.proyecto_id);
+    return [
+      client?.nombre ?? payment.cliente_id,
+      client?.rtn,
+      payment.tipo,
+      project?.nombre ?? payment.proyecto_id,
+      payment.fecha,
+      payment.monto,
+      payment.saldo_actual,
+      payment.nota,
+    ].some((value) => String(value ?? "").toLowerCase().includes(tableSearch.trim().toLowerCase()));
   });
 
   const { data: suscripciones = [] } = useQuery({
@@ -419,6 +434,14 @@ export default function EstadoCuentas() {
           </div>
         </CardHeader>
         <CardContent>
+          <Input
+            type="search"
+            value={tableSearch}
+            onChange={(event) => setTableSearch(event.target.value)}
+            placeholder="Buscar movimientos..."
+            aria-label="Buscar movimientos de cuenta"
+            className="mb-4 max-w-sm"
+          />
           <Table>
             <TableHeader>
               <TableRow>
@@ -433,12 +456,14 @@ export default function EstadoCuentas() {
               </TableRow>
             </TableHeader>
             <TableBody>
-              {pagosResults.length === 0 ? (
+              {filteredPayments.length === 0 ? (
                 <TableRow>
-                  <TableCell colSpan={8} className="text-center text-sm text-muted-foreground">No hay datos que mostrar.</TableCell>
+                  <TableCell colSpan={8} className="text-center text-sm text-muted-foreground">
+                    {tableSearch.trim() ? "No se encontraron movimientos." : "No hay datos que mostrar."}
+                  </TableCell>
                 </TableRow>
               ) : (
-                pagosResults.map((p: any) => (
+                filteredPayments.map((p: any) => (
                   <TableRow key={p.id}>
                     <TableCell>{clients.find((c: any) => c.id === p.cliente_id)?.nombre ?? p.cliente_id}</TableCell>
                     <TableCell>{clients.find((c: any) => c.id === p.cliente_id)?.rtn ?? "-"}</TableCell>
