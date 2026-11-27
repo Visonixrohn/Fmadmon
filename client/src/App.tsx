@@ -25,6 +25,7 @@ import { CollectionRemindersPage, CustomOrdersPage, ReservationsPage } from "@/p
 import { ExpensesPage, LoansPage, PurchasesPage } from "@/pages/finance-operations-pages";
 import Cotizar from "@/pages/cotizar";
 import NotFound from "@/pages/not-found";
+import { ConsignmentsPage } from "@/pages/consignments-pages";
 
 const Fields = {
   materials: [
@@ -115,6 +116,9 @@ function Router() {
       <Route path="/comercial/promocion">
         {() => <PromotionCalendarPage />}
       </Route>
+      <Route path="/consignaciones">
+        {() => <ConsignmentsPage />}
+      </Route>
       <Route path="/administracion/configuraciones">
         {() => <SettingsPage title="Configuraciones" description="Datos generales del negocio." fields={[{ name: "business_name", label: "Nombre del negocio" }, { name: "tagline", label: "Eslogan" }, { name: "phone", label: "Teléfono" }, { name: "whatsapp_phone", label: "WhatsApp" }, { name: "email", label: "Correo" }, { name: "address", label: "Dirección" }]} />}
       </Route>
@@ -150,6 +154,7 @@ const searchRoutes = [
   ["Reservaciones", "/comercial/reservaciones"],
   ["Pedidos a crear", "/comercial/pedidos-crear"],
   ["Venta y promoción", "/comercial/promocion"],
+  ["Consignaciones", "/consignaciones"],
   ["Productos web", "/administracion/productos-web"],
   ["Configuración web", "/administracion/configuracion-web"],
 ] as const;

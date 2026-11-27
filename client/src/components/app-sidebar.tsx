@@ -5,6 +5,7 @@ import {
   Wrench, Calculator, BookOpen, Factory, ReceiptText, WalletCards, ShoppingCart,
   Receipt, TrendingDown, Landmark, Globe, CalendarClock, PencilRuler,
   Megaphone, Settings, PanelsTopLeft, LogOut, ChevronDown,
+  Store,
 } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
@@ -39,6 +40,7 @@ const groups: { title: string; items: NavItem[] }[] = [
     { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
   ] },
   { title: "Comercial", items: [
+    { title: "Consignaciones", url: "/consignaciones", icon: Store },
     { title: "Pedidos web", url: "/comercial/pedidos-web", icon: Globe },
     { title: "Reservaciones", url: "/comercial/reservaciones", icon: CalendarClock },
     { title: "Pedidos a crear", url: "/comercial/pedidos-crear", icon: PencilRuler },

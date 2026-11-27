@@ -2674,3 +2674,962 @@ grant execute on function public.repay_business_loan(uuid, numeric, date) to aut
 grant execute on function public.delete_batch(uuid) to authenticated;
 
 notify pgrst, 'reload schema';
+
+-- =============================================================
+-- Módulo de consignaciones, distribuidores y establecimientos
+-- =============================================================
+
+create sequence if not exists public.consignation_number_seq;
+
+create table if not exists public.establishments (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  commercial_name text not null check (length(btrim(commercial_name)) > 0),
+  owner_name text,
+  manager_name text,
+  phone text,
+  whatsapp text,
+  email text,
+  address text,
+  city text,
+  latitude numeric(10, 7),
+  longitude numeric(10, 7),
+  start_date date not null default current_date,
+  responsible_user text,
+  visit_frequency text not null default '30',
+  preferred_visit_day text,
+  next_visit_date date,
+  commercial_terms text,
+  observations text,
+  status text not null default 'active' check (status in ('active', 'suspended', 'finished')),
+  commission_model text not null default 'percentage' check (commission_model in ('fixed_per_product', 'percentage', 'percentage_per_product', 'fixed_unit', 'wholesale_price')),
+  commission_value numeric(14, 4) not null default 0 check (commission_value >= 0),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_conditions (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete cascade,
+  recipe_id uuid references public.recipes(id) on delete cascade,
+  commission_model text not null check (commission_model in ('fixed_per_product', 'percentage', 'percentage_per_product', 'fixed_unit', 'wholesale_price')),
+  commission_value numeric(14, 4) not null default 0 check (commission_value >= 0),
+  wholesale_price numeric(14, 2),
+  public_price numeric(14, 2),
+  minimum_stock integer not null default 0 check (minimum_stock >= 0),
+  maximum_stock integer not null default 0 check (maximum_stock >= 0),
+  target_stock integer not null default 0 check (target_stock >= 0),
+  effective_from timestamptz not null default now(),
+  effective_to timestamptz,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignments (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  code text not null unique,
+  delivery_date date not null default current_date,
+  status text not null default 'active' check (status in ('draft', 'active', 'closed', 'cancelled')),
+  receiver_name text,
+  observations text,
+  gross_total numeric(14, 2) not null default 0,
+  created_by uuid references auth.users(id),
+  cancelled_at timestamptz,
+  cancellation_reason text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_deliveries (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid not null references public.consignments(id) on delete cascade,
+  delivery_date date not null default current_date,
+  receiver_name text,
+  observations text,
+  idempotency_key text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists consignment_deliveries_idempotency_uidx
+  on public.consignment_deliveries(owner_id, idempotency_key) where idempotency_key is not null;
+
+create table if not exists public.consignment_inventory (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid not null references public.consignments(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  recipe_id uuid not null references public.recipes(id) on delete restrict,
+  recipe_name text not null,
+  delivered_qty integer not null default 0 check (delivered_qty >= 0),
+  sold_qty integer not null default 0 check (sold_qty >= 0),
+  returned_qty integer not null default 0 check (returned_qty >= 0),
+  damaged_qty integer not null default 0 check (damaged_qty >= 0),
+  replaced_qty integer not null default 0 check (replaced_qty >= 0),
+  available_qty integer not null default 0 check (available_qty >= 0),
+  public_price numeric(14, 2) not null default 0 check (public_price >= 0),
+  commission_value numeric(14, 4) not null default 0 check (commission_value >= 0),
+  commission_model text not null,
+  unit_cost numeric(14, 4) not null default 0 check (unit_cost >= 0),
+  unique (consignment_id, recipe_id)
+);
+
+create table if not exists public.consignment_delivery_items (
+  id uuid primary key default gen_random_uuid(),
+  delivery_id uuid not null references public.consignment_deliveries(id) on delete cascade,
+  recipe_id uuid not null references public.recipes(id) on delete restrict,
+  recipe_name text not null,
+  quantity integer not null check (quantity > 0),
+  public_price numeric(14, 2) not null check (public_price >= 0),
+  commission_value numeric(14, 4) not null default 0 check (commission_value >= 0),
+  commission_model text not null,
+  line_total numeric(14, 2) not null check (line_total >= 0),
+  batch_id uuid references public.batches(id)
+);
+
+create table if not exists public.consignment_sales (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid not null references public.consignments(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  report_date date not null default current_date,
+  gross_total numeric(14, 2) not null default 0,
+  discount_total numeric(14, 2) not null default 0,
+  commission_total numeric(14, 2) not null default 0,
+  business_total numeric(14, 2) not null default 0,
+  observations text,
+  idempotency_key text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists consignment_sales_idempotency_uidx
+  on public.consignment_sales(owner_id, idempotency_key) where idempotency_key is not null;
+
+create table if not exists public.consignment_sale_items (
+  id uuid primary key default gen_random_uuid(),
+  sale_id uuid not null references public.consignment_sales(id) on delete cascade,
+  recipe_id uuid not null references public.recipes(id) on delete restrict,
+  recipe_name text not null,
+  quantity integer not null check (quantity > 0),
+  public_price numeric(14, 2) not null check (public_price >= 0),
+  discount numeric(14, 2) not null default 0 check (discount >= 0),
+  commission_value numeric(14, 4) not null default 0 check (commission_value >= 0),
+  commission_model text not null,
+  line_gross numeric(14, 2) not null,
+  line_commission numeric(14, 2) not null,
+  line_net numeric(14, 2) not null
+);
+
+create table if not exists public.consignment_liquidations (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid not null references public.consignments(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  sale_id uuid references public.consignment_sales(id) on delete restrict,
+  liquidated_at date not null default current_date,
+  gross_total numeric(14, 2) not null default 0,
+  discount_total numeric(14, 2) not null default 0,
+  commission_total numeric(14, 2) not null default 0,
+  business_total numeric(14, 2) not null default 0,
+  paid_total numeric(14, 2) not null default 0,
+  balance_total numeric(14, 2) not null default 0,
+  status text not null default 'pending' check (status in ('pending', 'partial', 'paid', 'cancelled')),
+  idempotency_key text,
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists consignment_liquidations_idempotency_uidx
+  on public.consignment_liquidations(owner_id, idempotency_key) where idempotency_key is not null;
+
+create table if not exists public.consignment_payments (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  liquidation_id uuid not null references public.consignment_liquidations(id) on delete cascade,
+  amount numeric(14, 2) not null check (amount > 0),
+  payment_date date not null default current_date,
+  payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'card', 'other')),
+  reference text,
+  observations text,
+  idempotency_key text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create unique index if not exists consignment_payments_idempotency_uidx
+  on public.consignment_payments(owner_id, idempotency_key) where idempotency_key is not null;
+
+create table if not exists public.consignment_returns (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid not null references public.consignments(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  returned_at date not null default current_date,
+  recipe_id uuid not null references public.recipes(id) on delete restrict,
+  quantity integer not null check (quantity > 0),
+  physical_status text not null check (physical_status in ('good', 'damaged', 'expired', 'inspection')),
+  reason text,
+  idempotency_key text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_incidents (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  consignment_id uuid references public.consignments(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete restrict,
+  recipe_id uuid not null references public.recipes(id) on delete restrict,
+  quantity integer not null check (quantity > 0),
+  lot_code text,
+  expiry_date date,
+  incident_type text not null,
+  description text,
+  resolution text not null default 'pending' check (resolution in ('pending', 'withdraw', 'replace', 'inspection')),
+  replaced_recipe_id uuid references public.recipes(id),
+  replaced_quantity integer not null default 0,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now(),
+  resolved_at timestamptz
+);
+
+alter table public.consignment_incidents
+  add column if not exists idempotency_key text,
+  add column if not exists resolved_by uuid references auth.users(id),
+  add column if not exists resolution_notes text;
+
+create unique index if not exists consignment_incidents_idempotency_uidx
+  on public.consignment_incidents(owner_id, idempotency_key) where idempotency_key is not null;
+
+alter table public.consignments
+  add column if not exists cancellation_authorized_by text,
+  add column if not exists cancellation_authorized_at timestamptz;
+
+create table if not exists public.consignment_assets (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  establishment_id uuid references public.establishments(id) on delete set null,
+  code text not null,
+  name text not null,
+  category text,
+  description text,
+  acquisition_value numeric(14, 2) not null default 0 check (acquisition_value >= 0),
+  status text not null default 'available' check (status in ('available', 'delivered', 'damaged', 'lost', 'repaired')),
+  responsible_name text,
+  observations text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now(),
+  unique (owner_id, code)
+);
+
+create table if not exists public.consignment_asset_movements (
+  id uuid primary key default gen_random_uuid(),
+  asset_id uuid not null references public.consignment_assets(id) on delete cascade,
+  establishment_id uuid references public.establishments(id),
+  movement_type text not null,
+  movement_date date not null default current_date,
+  responsible_name text,
+  observations text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_visits (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  establishment_id uuid not null references public.establishments(id) on delete cascade,
+  scheduled_date date not null,
+  actual_date date,
+  responsible_name text,
+  reason text,
+  status text not null default 'scheduled' check (status in ('scheduled', 'pending', 'completed', 'rescheduled', 'cancelled', 'overdue')),
+  observations text,
+  next_visit_date date,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_movements (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  establishment_id uuid references public.establishments(id),
+  consignment_id uuid references public.consignments(id),
+  recipe_id uuid references public.recipes(id),
+  batch_id uuid references public.batches(id),
+  movement_type text not null,
+  quantity integer not null,
+  origin_location text,
+  destination_location text,
+  document_type text,
+  document_id uuid,
+  observations text,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create table if not exists public.consignment_audit (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  action text not null,
+  entity_type text not null,
+  entity_id uuid,
+  details jsonb not null default '{}'::jsonb,
+  created_by uuid references auth.users(id),
+  created_at timestamptz not null default now()
+);
+
+create index if not exists establishments_status_idx on public.establishments(status);
+create index if not exists consignments_establishment_status_idx on public.consignments(establishment_id, status);
+create index if not exists consignment_inventory_establishment_idx on public.consignment_inventory(establishment_id);
+create index if not exists consignment_sales_consignment_idx on public.consignment_sales(consignment_id, report_date);
+create index if not exists consignment_liquidations_status_idx on public.consignment_liquidations(status);
+create index if not exists consignment_visits_date_status_idx on public.consignment_visits(scheduled_date, status);
+
+create or replace function public.create_consignment(
+  p_establishment_id uuid,
+  p_delivery_date date,
+  p_receiver text,
+  p_observations text,
+  p_items jsonb,
+  p_idempotency_key text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_existing uuid;
+  v_id uuid;
+  v_code text;
+  v_item jsonb;
+  v_recipe public.recipes%rowtype;
+  v_quantity integer;
+  v_public_price numeric;
+  v_commission_value numeric;
+  v_commission_model text;
+  v_available integer;
+  v_remaining integer;
+  v_batch record;
+  v_gross numeric := 0;
+  v_delivery_id uuid;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_idempotency_key is not null then
+    select id into v_existing from public.consignment_deliveries
+    where owner_id = v_owner and idempotency_key = p_idempotency_key;
+    if found then
+      select consignment_id into v_id from public.consignment_deliveries where id = v_existing;
+      return v_id;
+    end if;
+  end if;
+  if not exists (select 1 from public.establishments where id = p_establishment_id) then
+    raise exception 'El establecimiento no existe.';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Agrega al menos un producto.';
+  end if;
+
+  v_code := 'CONS-' || to_char(current_date, 'YYYY') || '-' ||
+    lpad(nextval('public.consignation_number_seq')::text, 5, '0');
+  insert into public.consignments(owner_id, establishment_id, code, delivery_date, receiver_name, observations, created_by)
+  values (v_owner, p_establishment_id, v_code, coalesce(p_delivery_date, current_date), nullif(trim(p_receiver), ''), nullif(trim(p_observations), ''), v_owner)
+  returning id into v_id;
+
+  insert into public.consignment_deliveries(owner_id, consignment_id, delivery_date, receiver_name, observations, idempotency_key, created_by)
+  values (v_owner, v_id, coalesce(p_delivery_date, current_date), nullif(trim(p_receiver), ''), nullif(trim(p_observations), ''), p_idempotency_key, v_owner)
+  returning id into v_delivery_id;
+
+  for v_item in select * from jsonb_array_elements(p_items)
+  loop
+    v_quantity := greatest(0, (v_item->>'quantity')::integer);
+    if v_quantity <= 0 then raise exception 'La cantidad debe ser mayor que cero.'; end if;
+    select * into v_recipe from public.recipes where id = (v_item->>'recipe_id')::uuid;
+    if not found then raise exception 'El producto no existe.'; end if;
+
+    select coalesce(sum(quantity + inventory_adjustment), 0)::integer
+      into v_available
+    from public.batches b
+    where b.recipe_id = v_recipe.id;
+    select coalesce(sum(si.quantity), 0)::integer into v_remaining
+    from public.sales s join public.sale_items si on si.sale_id = s.id
+    where s.status = 'issued' and si.recipe_id = v_recipe.id;
+    v_available := v_available - coalesce(v_remaining, 0);
+    if v_available < v_quantity then
+      raise exception 'Existencias insuficientes para "%". Disponibles: %, solicitadas: %.', v_recipe.name, v_available, v_quantity;
+    end if;
+
+    v_public_price := coalesce((v_item->>'public_price')::numeric, v_recipe.price_detail, 0);
+    v_commission_model := coalesce(v_item->>'commission_model', 'percentage');
+    v_commission_value := coalesce((v_item->>'commission_value')::numeric, 0);
+
+    insert into public.consignment_inventory(owner_id, consignment_id, establishment_id, recipe_id, recipe_name,
+      delivered_qty, available_qty, public_price, commission_value, commission_model, unit_cost)
+    values (v_owner, v_id, p_establishment_id, v_recipe.id, v_recipe.name, v_quantity, v_quantity,
+      v_public_price, v_commission_value, v_commission_model,
+      coalesce((select unit_cost from public.batches where recipe_id = v_recipe.id order by batch_date desc limit 1), 0))
+    on conflict (consignment_id, recipe_id) do update set
+      delivered_qty = public.consignment_inventory.delivered_qty + v_quantity,
+      available_qty = public.consignment_inventory.available_qty + v_quantity,
+      public_price = excluded.public_price,
+      commission_value = excluded.commission_value,
+      commission_model = excluded.commission_model;
+
+    insert into public.consignment_delivery_items(delivery_id, recipe_id, recipe_name, quantity, public_price,
+      commission_value, commission_model, line_total)
+    values (v_delivery_id, v_recipe.id, v_recipe.name, v_quantity, v_public_price,
+      v_commission_value, v_commission_model, round(v_quantity * v_public_price, 2));
+    v_gross := v_gross + round(v_quantity * v_public_price, 2);
+
+    v_remaining := v_quantity;
+    for v_batch in
+      select id, quantity + inventory_adjustment as available
+      from public.batches
+      where recipe_id = v_recipe.id
+      order by batch_date, created_at
+      for update
+    loop
+      exit when v_remaining <= 0;
+      if v_batch.available > 0 then
+        v_quantity := least(v_remaining, v_batch.available);
+        update public.batches
+        set inventory_adjustment = inventory_adjustment - v_quantity
+        where id = v_batch.id;
+        insert into public.consignment_movements(owner_id, establishment_id, consignment_id, recipe_id, batch_id,
+          movement_type, quantity, origin_location, destination_location, document_type, document_id, created_by)
+        values (v_owner, p_establishment_id, v_id, v_recipe.id, v_batch.id,
+          'consignment_delivery', v_quantity, 'bodega', 'consignado', 'consignment_delivery', v_delivery_id, v_owner);
+        v_remaining := v_remaining - v_quantity;
+      end if;
+    end loop;
+  end loop;
+
+  update public.consignments set gross_total = v_gross, status = 'active', updated_at = now() where id = v_id;
+  insert into public.consignment_audit(owner_id, action, entity_type, entity_id, details, created_by)
+  values (v_owner, 'create', 'consignment', v_id, jsonb_build_object('code', v_code), v_owner);
+  return v_id;
+end;
+$$;
+
+create or replace function public.report_consignment_sale(
+  p_consignment_id uuid,
+  p_report_date date,
+  p_items jsonb,
+  p_observations text default null,
+  p_idempotency_key text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_existing uuid;
+  v_sale_id uuid;
+  v_consignment public.consignments%rowtype;
+  v_item jsonb;
+  v_inventory public.consignment_inventory%rowtype;
+  v_quantity integer;
+  v_discount numeric;
+  v_gross numeric := 0;
+  v_commission numeric := 0;
+  v_net numeric := 0;
+  v_liquidation_id uuid;
+  v_line_gross numeric;
+  v_line_commission numeric;
+  v_line_net numeric;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_idempotency_key is not null then
+    select id into v_existing from public.consignment_sales
+    where owner_id = v_owner and idempotency_key = p_idempotency_key;
+    if found then return v_existing; end if;
+  end if;
+  select * into v_consignment from public.consignments where id = p_consignment_id;
+  if not found or v_consignment.status <> 'active' then raise exception 'La consignación no está activa.'; end if;
+  if p_items is null or jsonb_typeof(p_items) <> 'array' or jsonb_array_length(p_items) = 0 then
+    raise exception 'Agrega al menos una venta.';
+  end if;
+
+  insert into public.consignment_sales(owner_id, consignment_id, establishment_id, report_date, observations, idempotency_key, created_by)
+  values (v_owner, p_consignment_id, v_consignment.establishment_id, coalesce(p_report_date, current_date), nullif(trim(p_observations), ''), p_idempotency_key, v_owner)
+  returning id into v_sale_id;
+
+  for v_item in select * from jsonb_array_elements(p_items)
+  loop
+    v_quantity := greatest(0, (v_item->>'quantity')::integer);
+    v_discount := greatest(0, coalesce((v_item->>'discount')::numeric, 0));
+    select * into v_inventory
+    from public.consignment_inventory
+    where consignment_id = p_consignment_id and recipe_id = (v_item->>'recipe_id')::uuid
+    for update;
+    if not found then raise exception 'El producto no pertenece a esta consignación.'; end if;
+    if v_quantity <= 0 or v_quantity > v_inventory.available_qty then
+      raise exception 'Cantidad inválida para "%". Disponible: %.', v_inventory.recipe_name, v_inventory.available_qty;
+    end if;
+    v_line_gross := round(v_quantity * v_inventory.public_price - v_discount, 2);
+    if v_inventory.commission_model = 'percentage' then
+      v_line_commission := round(v_line_gross * v_inventory.commission_value / 100, 2);
+    elsif v_inventory.commission_model in ('fixed_per_product', 'fixed_unit', 'percentage_per_product') then
+      v_line_commission := round(v_quantity * v_inventory.commission_value, 2);
+    else
+      v_line_commission := greatest(0, round(v_quantity * (v_inventory.public_price - v_inventory.commission_value), 2));
+    end;
+    v_line_net := greatest(0, v_line_gross - v_line_commission);
+    insert into public.consignment_sale_items(sale_id, recipe_id, recipe_name, quantity, public_price, discount,
+      commission_value, commission_model, line_gross, line_commission, line_net)
+    values (v_sale_id, v_inventory.recipe_id, v_inventory.recipe_name, v_quantity, v_inventory.public_price, v_discount,
+      v_inventory.commission_value, v_inventory.commission_model, v_line_gross, v_line_commission, v_line_net);
+    update public.consignment_inventory
+    set sold_qty = sold_qty + v_quantity, available_qty = available_qty - v_quantity
+    where id = v_inventory.id;
+    insert into public.consignment_movements(owner_id, establishment_id, consignment_id, recipe_id,
+      movement_type, quantity, origin_location, destination_location, document_type, document_id, created_by)
+    values (v_owner, v_consignment.establishment_id, p_consignment_id, v_inventory.recipe_id,
+      'consignment_sale', v_quantity, 'consignado', 'venta reportada', 'consignment_sale', v_sale_id, v_owner);
+    v_gross := v_gross + v_line_gross;
+    v_commission := v_commission + v_line_commission;
+    v_net := v_net + v_line_net;
+  end loop;
+
+  update public.consignment_sales
+  set gross_total = v_gross, discount_total = coalesce((select sum(discount) from public.consignment_sale_items where sale_id = v_sale_id), 0),
+      commission_total = v_commission, business_total = v_net
+  where id = v_sale_id;
+
+  insert into public.consignment_liquidations(owner_id, consignment_id, establishment_id, sale_id, liquidated_at,
+    gross_total, discount_total, commission_total, business_total, balance_total, status)
+  values (v_owner, p_consignment_id, v_consignment.establishment_id, v_sale_id, coalesce(p_report_date, current_date),
+    v_gross, coalesce((select sum(discount) from public.consignment_sale_items where sale_id = v_sale_id), 0),
+    v_commission, v_net, v_net, 'pending')
+  returning id into v_liquidation_id;
+  insert into public.consignment_audit(owner_id, action, entity_type, entity_id, details, created_by)
+  values (v_owner, 'report_sale', 'consignment_sale', v_sale_id,
+    jsonb_build_object('liquidation_id', v_liquidation_id), v_owner);
+  return v_sale_id;
+end;
+$$;
+
+create or replace function public.record_consignment_payment(
+  p_liquidation_id uuid,
+  p_amount numeric,
+  p_payment_date date,
+  p_payment_method text,
+  p_reference text default null,
+  p_observations text default null,
+  p_idempotency_key text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_existing uuid;
+  v_liquidation public.consignment_liquidations%rowtype;
+  v_paid numeric;
+  v_payment_id uuid;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_idempotency_key is not null then
+    select id into v_existing from public.consignment_payments
+    where owner_id = v_owner and idempotency_key = p_idempotency_key;
+    if found then return v_existing; end if;
+  end if;
+  select * into v_liquidation from public.consignment_liquidations where id = p_liquidation_id for update;
+  if not found or v_liquidation.status = 'cancelled' then raise exception 'Liquidación inválida.'; end if;
+  if p_amount <= 0 or p_amount > v_liquidation.balance_total then
+    raise exception 'El pago excede el saldo pendiente.';
+  end if;
+
+  insert into public.consignment_payments(owner_id, liquidation_id, amount, payment_date, payment_method,
+    reference, observations, idempotency_key, created_by)
+  values (v_owner, p_liquidation_id, p_amount, coalesce(p_payment_date, current_date),
+    p_payment_method, nullif(trim(p_reference), ''), nullif(trim(p_observations), ''), p_idempotency_key, v_owner)
+  returning id into v_payment_id;
+
+  select coalesce(sum(amount), 0) into v_paid
+  from public.consignment_payments where liquidation_id = p_liquidation_id;
+  update public.consignment_liquidations
+  set paid_total = v_paid,
+      balance_total = greatest(0, business_total - v_paid),
+      status = case when v_paid >= business_total then 'paid' else 'partial' end
+  where id = p_liquidation_id;
+
+  insert into public.additional_incomes(owner_id, concept, amount, income_date, payment_status, payment_method, paid_at)
+  values (v_owner, 'Cobro consignación ' ||
+    (select code from public.consignments where id = v_liquidation.consignment_id),
+    p_amount, coalesce(p_payment_date, current_date), 'paid', p_payment_method, now());
+
+  insert into public.consignment_audit(owner_id, action, entity_type, entity_id, details, created_by)
+  values (v_owner, 'record_payment', 'consignment_payment', v_payment_id,
+    jsonb_build_object('liquidation_id', p_liquidation_id, 'amount', p_amount), v_owner);
+  return v_payment_id;
+end;
+$$;
+
+create or replace function public.record_consignment_return(
+  p_consignment_id uuid,
+  p_recipe_id uuid,
+  p_quantity integer,
+  p_physical_status text,
+  p_reason text default null,
+  p_idempotency_key text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_existing uuid;
+  v_return_id uuid;
+  v_consignment public.consignments%rowtype;
+  v_inventory public.consignment_inventory%rowtype;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_idempotency_key is not null then
+    select id into v_existing from public.consignment_returns
+    where owner_id = v_owner and idempotency_key = p_idempotency_key;
+    if found then return v_existing; end if;
+  end if;
+  select * into v_consignment from public.consignments where id = p_consignment_id;
+  select * into v_inventory from public.consignment_inventory
+  where consignment_id = p_consignment_id and recipe_id = p_recipe_id for update;
+  if not found or v_consignment.status <> 'active' then raise exception 'Consignación o inventario inválido.'; end if;
+  if p_quantity <= 0 or p_quantity > v_inventory.available_qty then
+    raise exception 'No puedes devolver más unidades de las disponibles.';
+  end if;
+
+  insert into public.consignment_returns(owner_id, consignment_id, establishment_id, recipe_id, quantity,
+    physical_status, reason, idempotency_key, created_by)
+  values (v_owner, p_consignment_id, v_consignment.establishment_id, p_recipe_id, p_quantity,
+    p_physical_status, nullif(trim(p_reason), ''), p_idempotency_key, v_owner)
+  returning id into v_return_id;
+
+  update public.consignment_inventory
+  set available_qty = available_qty - p_quantity,
+      returned_qty = returned_qty + p_quantity,
+      damaged_qty = damaged_qty + case when p_physical_status in ('damaged', 'expired') then p_quantity else 0 end
+  where id = v_inventory.id;
+
+  if p_physical_status = 'good' then
+    update public.batches
+    set inventory_adjustment = inventory_adjustment + p_quantity
+    where id = (
+      select id from public.batches where recipe_id = p_recipe_id
+      order by batch_date desc, created_at desc limit 1
+    );
+  end;
+  insert into public.consignment_movements(owner_id, establishment_id, consignment_id, recipe_id,
+    movement_type, quantity, origin_location, destination_location, document_type, document_id, created_by)
+  values (v_owner, v_consignment.establishment_id, p_consignment_id, p_recipe_id,
+    'consignment_return', p_quantity, 'consignado',
+    case when p_physical_status = 'good' then 'bodega' else 'pendiente_revision' end,
+    'consignment_return', v_return_id, v_owner);
+  return v_return_id;
+end;
+$$;
+
+alter table public.establishments enable row level security;
+alter table public.consignment_conditions enable row level security;
+alter table public.consignments enable row level security;
+alter table public.consignment_deliveries enable row level security;
+alter table public.consignment_inventory enable row level security;
+alter table public.consignment_delivery_items enable row level security;
+alter table public.consignment_sales enable row level security;
+alter table public.consignment_sale_items enable row level security;
+alter table public.consignment_liquidations enable row level security;
+alter table public.consignment_payments enable row level security;
+alter table public.consignment_returns enable row level security;
+alter table public.consignment_incidents enable row level security;
+alter table public.consignment_assets enable row level security;
+alter table public.consignment_asset_movements enable row level security;
+alter table public.consignment_visits enable row level security;
+alter table public.consignment_movements enable row level security;
+alter table public.consignment_audit enable row level security;
+
+do $$
+declare v_table text;
+begin
+  foreach v_table in array array[
+    'establishments','consignment_conditions','consignments','consignment_deliveries','consignment_inventory',
+    'consignment_delivery_items','consignment_sales','consignment_sale_items','consignment_liquidations',
+    'consignment_payments','consignment_returns','consignment_incidents','consignment_assets',
+    'consignment_asset_movements','consignment_visits','consignment_movements','consignment_audit'
+  ] loop
+    execute format('drop policy if exists "Authenticated users manage shared %I" on public.%I', v_table, v_table);
+    execute format('create policy "Authenticated users manage shared %I" on public.%I for all to authenticated using (true) with check (true)', v_table, v_table);
+  end loop;
+end;
+$$;
+
+revoke all on function public.create_consignment(uuid, date, text, text, jsonb, text) from public;
+revoke all on function public.report_consignment_sale(uuid, date, jsonb, text, text) from public;
+revoke all on function public.record_consignment_payment(uuid, numeric, date, text, text, text, text) from public;
+revoke all on function public.record_consignment_return(uuid, uuid, integer, text, text, text) from public;
+grant execute on function public.create_consignment(uuid, date, text, text, jsonb, text) to authenticated;
+grant execute on function public.report_consignment_sale(uuid, date, jsonb, text, text) to authenticated;
+grant execute on function public.record_consignment_payment(uuid, numeric, date, text, text, text, text) to authenticated;
+grant execute on function public.record_consignment_return(uuid, uuid, integer, text, text, text) to authenticated;
+
+create or replace function public.record_consignment_incident(
+  p_consignment_id uuid,
+  p_recipe_id uuid,
+  p_quantity integer,
+  p_lot_code text,
+  p_expiry_date date,
+  p_incident_type text,
+  p_description text,
+  p_resolution text,
+  p_replaced_recipe_id uuid default null,
+  p_replaced_quantity integer default 0,
+  p_resolution_notes text default null,
+  p_idempotency_key text default null
+) returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_existing uuid;
+  v_incident_id uuid;
+  v_consignment public.consignments%rowtype;
+  v_inventory public.consignment_inventory%rowtype;
+  v_replacement_recipe public.recipes%rowtype;
+  v_available integer;
+  v_remaining integer;
+  v_quantity integer;
+  v_batch record;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_idempotency_key is not null then
+    select id into v_existing from public.consignment_incidents
+    where owner_id = v_owner and idempotency_key = p_idempotency_key;
+    if found then return v_existing; end if;
+  end if;
+  if p_quantity <= 0 then raise exception 'La cantidad debe ser mayor que cero.'; end if;
+  if p_resolution not in ('withdraw', 'replace', 'inspection') then
+    raise exception 'Resolución de incidencia inválida.';
+  end if;
+
+  select * into v_consignment
+  from public.consignments where id = p_consignment_id for update;
+  select * into v_inventory
+  from public.consignment_inventory
+  where consignment_id = p_consignment_id and recipe_id = p_recipe_id
+  for update;
+  if not found or v_consignment.status <> 'active' then
+    raise exception 'Consignación o inventario inválido.';
+  end if;
+  if p_quantity > v_inventory.available_qty then
+    raise exception 'No puedes retirar más unidades de las disponibles.';
+  end if;
+
+  insert into public.consignment_incidents(
+    owner_id, consignment_id, establishment_id, recipe_id, quantity, lot_code, expiry_date,
+    incident_type, description, resolution, replaced_recipe_id, replaced_quantity,
+    resolved_by, resolution_notes, idempotency_key, resolved_at
+  ) values (
+    v_owner, p_consignment_id, v_consignment.establishment_id, p_recipe_id, p_quantity,
+    nullif(trim(p_lot_code), ''), p_expiry_date, p_incident_type, nullif(trim(p_description), ''),
+    p_resolution,
+    case when p_resolution = 'replace' then p_replaced_recipe_id else null end,
+    case when p_resolution = 'replace' then greatest(p_replaced_quantity, p_quantity) else 0 end,
+    v_owner, nullif(trim(p_resolution_notes), ''), p_idempotency_key, now()
+  ) returning id into v_incident_id;
+
+  update public.consignment_inventory
+  set available_qty = available_qty - p_quantity,
+      damaged_qty = damaged_qty + p_quantity
+  where id = v_inventory.id;
+
+  insert into public.consignment_movements(
+    owner_id, establishment_id, consignment_id, recipe_id, movement_type, quantity,
+    origin_location, destination_location, document_type, document_id, observations, created_by
+  ) values (
+    v_owner, v_consignment.establishment_id, p_consignment_id, p_recipe_id,
+    'incident_' || p_resolution, p_quantity, 'consignado',
+    case when p_resolution = 'inspection' then 'pendiente_revision'
+         else 'retirado_danado' end,
+    'consignment_incident', v_incident_id, nullif(trim(p_resolution_notes), ''), v_owner
+  );
+
+  if p_resolution = 'replace' then
+    v_quantity := greatest(p_replaced_quantity, p_quantity);
+    select * into v_replacement_recipe
+    from public.recipes where id = coalesce(p_replaced_recipe_id, p_recipe_id);
+    if not found then raise exception 'El producto de reemplazo no existe.'; end if;
+
+    select coalesce(sum(quantity + inventory_adjustment), 0)::integer - coalesce((
+      select sum(si.quantity)
+      from public.sales s join public.sale_items si on si.sale_id = s.id
+      where s.status = 'issued' and si.recipe_id = v_replacement_recipe.id
+    ), 0)
+    into v_available
+    from public.batches
+    where recipe_id = v_replacement_recipe.id;
+    if v_available < v_quantity then
+      raise exception 'Existencias insuficientes para reemplazar "%". Disponibles: %, requeridas: %.',
+        v_replacement_recipe.name, v_available, v_quantity;
+    end if;
+
+    insert into public.consignment_inventory(
+      owner_id, consignment_id, establishment_id, recipe_id, recipe_name,
+      delivered_qty, available_qty, public_price, commission_value, commission_model, unit_cost
+    ) values (
+      v_owner, p_consignment_id, v_consignment.establishment_id, v_replacement_recipe.id,
+      v_replacement_recipe.name, v_quantity, v_quantity,
+      coalesce(v_replacement_recipe.price_detail, 0),
+      v_inventory.commission_value, v_inventory.commission_model,
+      coalesce((select unit_cost from public.batches where recipe_id = v_replacement_recipe.id order by batch_date desc limit 1), 0)
+    )
+    on conflict (consignment_id, recipe_id) do update set
+      delivered_qty = public.consignment_inventory.delivered_qty + v_quantity,
+      available_qty = public.consignment_inventory.available_qty + v_quantity,
+      replaced_qty = public.consignment_inventory.replaced_qty + v_quantity;
+
+    v_remaining := v_quantity;
+    for v_batch in
+      select id, quantity + inventory_adjustment as available
+      from public.batches
+      where recipe_id = v_replacement_recipe.id
+      order by batch_date, created_at
+      for update
+    loop
+      exit when v_remaining <= 0;
+      if v_batch.available > 0 then
+        v_quantity := least(v_remaining, v_batch.available);
+        update public.batches
+        set inventory_adjustment = inventory_adjustment - v_quantity
+        where id = v_batch.id;
+        insert into public.consignment_movements(
+          owner_id, establishment_id, consignment_id, recipe_id, batch_id,
+          movement_type, quantity, origin_location, destination_location,
+          document_type, document_id, observations, created_by
+        ) values (
+          v_owner, v_consignment.establishment_id, p_consignment_id, v_replacement_recipe.id, v_batch.id,
+          'consignment_replacement', v_quantity, 'bodega', 'consignado',
+          'consignment_incident', v_incident_id, 'Reemplazo sin venta', v_owner
+        );
+        v_remaining := v_remaining - v_quantity;
+      end if;
+    end loop;
+  end if;
+
+  insert into public.consignment_audit(
+    owner_id, action, entity_type, entity_id, details, created_by
+  ) values (
+    v_owner, 'record_incident', 'consignment_incident', v_incident_id,
+    jsonb_build_object('consignment_id', p_consignment_id, 'resolution', p_resolution,
+      'quantity', p_quantity, 'replaced_quantity', p_replaced_quantity),
+    v_owner
+  );
+  return v_incident_id;
+end;
+$$;
+
+create or replace function public.cancel_consignment(
+  p_consignment_id uuid,
+  p_authorization_code text,
+  p_reason text,
+  p_idempotency_key text default null
+) returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_consignment public.consignments%rowtype;
+  v_inventory record;
+begin
+  if v_owner is null then raise exception 'Debes iniciar sesión.'; end if;
+  if p_authorization_code is distinct from '8863' then
+    raise exception 'Código administrativo inválido.';
+  end if;
+  if length(btrim(coalesce(p_reason, ''))) = 0 then
+    raise exception 'La cancelación requiere una razón documentada.';
+  end if;
+  if p_idempotency_key is not null and exists (
+    select 1 from public.consignment_audit
+    where owner_id = v_owner and action = 'cancel_consignment'
+      and details->>'idempotency_key' = p_idempotency_key
+  ) then
+    return;
+  end if;
+
+  select * into v_consignment
+  from public.consignments where id = p_consignment_id for update;
+  if not found then raise exception 'La consignación no existe.'; end if;
+  if v_consignment.status = 'cancelled' then return; end if;
+  if v_consignment.status = 'closed' then raise exception 'La consignación ya está cerrada.'; end if;
+
+  if exists (
+    select 1 from public.consignment_liquidations
+    where consignment_id = p_consignment_id
+      and status in ('pending', 'partial')
+  ) then
+    raise exception 'No se puede cancelar: existen saldos pendientes de liquidación.';
+  end if;
+
+  for v_inventory in
+    select *
+    from public.consignment_inventory
+    where consignment_id = p_consignment_id
+    for update
+  loop
+    if v_inventory.available_qty > 0 then
+      update public.batches
+      set inventory_adjustment = inventory_adjustment + v_inventory.available_qty
+      where id = (
+        select id from public.batches
+        where recipe_id = v_inventory.recipe_id
+        order by batch_date desc, created_at desc
+        limit 1
+      );
+      insert into public.consignment_movements(
+        owner_id, establishment_id, consignment_id, recipe_id, movement_type, quantity,
+        origin_location, destination_location, document_type, document_id, observations, created_by
+      ) values (
+        v_owner, v_consignment.establishment_id, p_consignment_id, v_inventory.recipe_id,
+        'cancellation_return', v_inventory.available_qty, 'consignado', 'bodega',
+        'consignment_cancellation', p_consignment_id, p_reason, v_owner
+      );
+    end if;
+  end loop;
+
+  update public.consignment_inventory
+  set available_qty = 0
+  where consignment_id = p_consignment_id;
+
+  update public.consignments
+  set status = 'cancelled',
+      cancelled_at = now(),
+      cancellation_reason = p_reason,
+      cancellation_authorized_by = v_owner::text,
+      cancellation_authorized_at = now(),
+      updated_at = now()
+  where id = p_consignment_id;
+
+  insert into public.consignment_audit(
+    owner_id, action, entity_type, entity_id, details, created_by
+  ) values (
+    v_owner, 'cancel_consignment', 'consignment', p_consignment_id,
+    jsonb_build_object('reason', p_reason, 'idempotency_key', p_idempotency_key),
+    v_owner
+  );
+end;
+$$;
+
+revoke all on function public.record_consignment_incident(uuid, uuid, integer, text, date, text, text, text, uuid, integer, text, text) from public;
+revoke all on function public.cancel_consignment(uuid, text, text, text) from public;
+grant execute on function public.record_consignment_incident(uuid, uuid, integer, text, date, text, text, text, uuid, integer, text, text) to authenticated;
+grant execute on function public.cancel_consignment(uuid, text, text, text) to authenticated;
+
+notify pgrst, 'reload schema';
