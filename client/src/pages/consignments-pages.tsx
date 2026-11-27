@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Building2, PackageCheck, ShoppingCart, WalletCards, RotateCcw, MonitorCog, CalendarClock, Plus, TriangleAlert, Ban } from "lucide-react";
+import { Building2, PackageCheck, ShoppingCart, WalletCards, RotateCcw, MonitorCog, CalendarClock, Plus, TriangleAlert, Ban, Eye, Pencil } from "lucide-react";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -34,6 +34,14 @@ export function ConsignmentsPage() {
   const [visits, setVisits] = useState<any[]>([]);
   const [incidents, setIncidents] = useState<any[]>([]);
   const [open, setOpen] = useState(false);
+  const [editingEstablishmentId, setEditingEstablishmentId] = useState<string | null>(null);
+  const [detailOpen, setDetailOpen] = useState(false);
+  const [selectedConsignmentId, setSelectedConsignmentId] = useState<string | null>(null);
+  const [detailTab, setDetailTab] = useState("summary");
+  const [deliveries, setDeliveries] = useState<any[]>([]);
+  const [deliveryItems, setDeliveryItems] = useState<any[]>([]);
+  const [saleItems, setSaleItems] = useState<any[]>([]);
+  const [payments, setPayments] = useState<any[]>([]);
 
   const [establishmentForm, setEstablishmentForm] = useState({
     commercial_name: "", owner_name: "", manager_name: "", phone: "", whatsapp: "", email: "",
@@ -70,6 +78,10 @@ export function ConsignmentsPage() {
       supabase.from("consignment_assets").select("*").order("name"),
       supabase.from("consignment_visits").select("*,establishments(commercial_name)").order("scheduled_date"),
       supabase.from("consignment_incidents").select("*").order("created_at", { ascending: false }),
+      supabase.from("consignment_deliveries").select("*").order("created_at", { ascending: false }),
+      supabase.from("consignment_delivery_items").select("*"),
+      supabase.from("consignment_sale_items").select("*"),
+      supabase.from("consignment_payments").select("*").order("payment_date", { ascending: false }),
     ]);
     const error = results.find((result) => result.error)?.error;
     if (error) toast({ title: "No se pudieron cargar las consignaciones", description: error.message, variant: "destructive" });
@@ -84,19 +96,61 @@ export function ConsignmentsPage() {
       setAssets(results[7].data || []);
       setVisits(results[8].data || []);
       setIncidents(results[9].data || []);
+      setDeliveries(results[10].data || []);
+      setDeliveryItems(results[11].data || []);
+      setSaleItems(results[12].data || []);
+      setPayments(results[13].data || []);
     }
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
 
+  const startNewEstablishment = () => {
+    setEditingEstablishmentId(null);
+    setEstablishmentForm({
+      commercial_name: "", owner_name: "", manager_name: "", phone: "", whatsapp: "", email: "",
+      address: "", city: "", start_date: today(), responsible_user: "", visit_frequency: "30",
+      preferred_visit_day: "", next_visit_date: "", commercial_terms: "", observations: "", status: "active",
+    });
+    setTab("establishments");
+    setOpen(true);
+  };
+
+  const startEditingEstablishment = (item: any) => {
+    setEditingEstablishmentId(item.id);
+    setEstablishmentForm({
+      commercial_name: item.commercial_name || "",
+      owner_name: item.owner_name || "",
+      manager_name: item.manager_name || "",
+      phone: item.phone || "",
+      whatsapp: item.whatsapp || "",
+      email: item.email || "",
+      address: item.address || "",
+      city: item.city || "",
+      start_date: item.start_date || today(),
+      responsible_user: item.responsible_user || "",
+      visit_frequency: item.visit_frequency || "30",
+      preferred_visit_day: item.preferred_visit_day || "",
+      next_visit_date: item.next_visit_date || "",
+      commercial_terms: item.commercial_terms || "",
+      observations: item.observations || "",
+      status: item.status || "active",
+    });
+    setOpen(true);
+  };
+
   const saveEstablishment = async () => {
     if (!establishmentForm.commercial_name.trim()) return toast({ title: "Ingresa el nombre comercial", variant: "destructive" });
     const payload = { ...establishmentForm, commercial_name: establishmentForm.commercial_name.trim(), next_visit_date: establishmentForm.next_visit_date || null, preferred_visit_day: establishmentForm.preferred_visit_day || null };
-    const { error } = await supabase.from("establishments").insert(payload);
-    if (error) toast({ title: "No se pudo registrar el establecimiento", description: error.message, variant: "destructive" });
+    const action = editingEstablishmentId
+      ? supabase.from("establishments").update(payload).eq("id", editingEstablishmentId)
+      : supabase.from("establishments").insert(payload);
+    const { error } = await action;
+    if (error) toast({ title: editingEstablishmentId ? "No se pudo actualizar el establecimiento" : "No se pudo registrar el establecimiento", description: error.message, variant: "destructive" });
     else {
-      toast({ title: "Establecimiento registrado" });
+      toast({ title: editingEstablishmentId ? "Establecimiento actualizado" : "Establecimiento registrado" });
       setOpen(false);
+      setEditingEstablishmentId(null);
       setEstablishmentForm({ ...establishmentForm, commercial_name: "", owner_name: "", manager_name: "", phone: "", whatsapp: "", email: "", address: "", city: "", observations: "" });
       await load();
     }
@@ -248,13 +302,20 @@ export function ConsignmentsPage() {
   const activeConsignments = useMemo(() => consignments.filter((item) => item.status === "active"), [consignments]);
   const consignedUnits = inventory.reduce((sum, item) => sum + Number(item.available_qty || 0), 0);
   const pendingBalance = liquidations.filter((item) => item.status !== "paid").reduce((sum, item) => sum + Number(item.balance_total || 0), 0);
+  const selectedConsignment = consignments.find((item) => item.id === selectedConsignmentId) || null;
+  const detailInventory = inventory.filter((item) => item.consignment_id === selectedConsignmentId);
+  const detailDeliveries = deliveries.filter((item) => item.consignment_id === selectedConsignmentId);
+  const detailSales = sales.filter((item) => item.consignment_id === selectedConsignmentId);
+  const detailReturns = returns.filter((item) => item.consignment_id === selectedConsignmentId);
+  const detailLiquidations = liquidations.filter((item) => item.consignment_id === selectedConsignmentId);
+  const detailIncidents = incidents.filter((item) => item.consignment_id === selectedConsignmentId);
 
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
         <div><h1 className="text-2xl font-bold">Consignaciones</h1><p className="mt-1 text-sm text-muted-foreground">Establecimientos, entregas, ventas, cobros y activos.</p></div>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" onClick={() => { setOpen(true); setTab("establishments"); }}><Plus className="mr-2 h-4 w-4" />Establecimiento</Button>
+          <Button variant="outline" onClick={startNewEstablishment}><Plus className="mr-2 h-4 w-4" />Establecimiento</Button>
           <Button onClick={() => { setOpen(true); setTab("consignments"); }}><Plus className="mr-2 h-4 w-4" />Nueva consignación</Button>
         </div>
       </div>
@@ -268,7 +329,7 @@ export function ConsignmentsPage() {
         <Dialog open={open} onOpenChange={setOpen}>
           <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
             <DialogHeader><DialogTitle>{
-              tab === "establishments" ? "Nuevo establecimiento" :
+              tab === "establishments" ? (editingEstablishmentId ? "Editar establecimiento" : "Nuevo establecimiento") :
               tab === "consignments" ? "Nueva consignación" :
               tab === "sales" ? "Registrar ventas" :
               tab === "liquidations" ? "Registrar pago" :
@@ -288,6 +349,11 @@ export function ConsignmentsPage() {
               <label className="space-y-1 text-sm">Ciudad / municipio<Input value={establishmentForm.city} onChange={(e) => setEstablishmentForm({ ...establishmentForm, city: e.target.value })} /></label>
               <label className="space-y-1 text-sm">Fecha de inicio<Input type="date" value={establishmentForm.start_date} onChange={(e) => setEstablishmentForm({ ...establishmentForm, start_date: e.target.value })} /></label>
               <label className="space-y-1 text-sm">Próxima visita<Input type="date" value={establishmentForm.next_visit_date} onChange={(e) => setEstablishmentForm({ ...establishmentForm, next_visit_date: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Responsable<Input value={establishmentForm.responsible_user} onChange={(e) => setEstablishmentForm({ ...establishmentForm, responsible_user: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Frecuencia de visitas<Select value={establishmentForm.visit_frequency} onValueChange={(value) => setEstablishmentForm({ ...establishmentForm, visit_frequency: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="7">Cada 7 días</SelectItem><SelectItem value="15">Cada 15 días</SelectItem><SelectItem value="30">Cada 30 días</SelectItem><SelectItem value="custom">Personalizada</SelectItem></SelectContent></Select></label>
+              <label className="space-y-1 text-sm">Día preferido<Input value={establishmentForm.preferred_visit_day} onChange={(e) => setEstablishmentForm({ ...establishmentForm, preferred_visit_day: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Estado<Select value={establishmentForm.status} onValueChange={(value) => setEstablishmentForm({ ...establishmentForm, status: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="active">Activo</SelectItem><SelectItem value="suspended">Suspendido</SelectItem><SelectItem value="finished">Finalizado</SelectItem></SelectContent></Select></label>
+              <label className="space-y-1 text-sm sm:col-span-2">Condiciones comerciales<Textarea value={establishmentForm.commercial_terms} onChange={(e) => setEstablishmentForm({ ...establishmentForm, commercial_terms: e.target.value })} /></label>
               <label className="space-y-1 text-sm sm:col-span-2">Observaciones<Textarea value={establishmentForm.observations} onChange={(e) => setEstablishmentForm({ ...establishmentForm, observations: e.target.value })} /></label>
               <div className="sm:col-span-2 flex justify-end"><Button onClick={saveEstablishment}>Guardar establecimiento</Button></div>
             </div>}
@@ -381,6 +447,108 @@ export function ConsignmentsPage() {
           </DialogContent>
         </Dialog>
       )}
+      {detailOpen && selectedConsignment && (
+        <Dialog open={detailOpen} onOpenChange={setDetailOpen}>
+          <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-5xl">
+            <DialogHeader>
+              <DialogTitle>Detalle de consignación · {selectedConsignment.code}</DialogTitle>
+            </DialogHeader>
+            <div className="grid gap-3 sm:grid-cols-4">
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Establecimiento</p><p className="font-semibold">{selectedConsignment.establishments?.commercial_name || "Sin nombre"}</p></CardContent></Card>
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Estado</p><p className="font-semibold capitalize">{selectedConsignment.status}</p></CardContent></Card>
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Fecha de entrega</p><p className="font-semibold">{selectedConsignment.delivery_date}</p></CardContent></Card>
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Potencial entregado</p><p className="font-semibold">{currency(selectedConsignment.gross_total)}</p></CardContent></Card>
+            </div>
+            <Tabs value={detailTab} onValueChange={setDetailTab}>
+              <TabsList className="h-auto flex-wrap justify-start">
+                <TabsTrigger value="summary">Resumen</TabsTrigger>
+                <TabsTrigger value="deliveries">Entregas</TabsTrigger>
+                <TabsTrigger value="sales">Ventas aplicadas</TabsTrigger>
+                <TabsTrigger value="returns">Devoluciones</TabsTrigger>
+                <TabsTrigger value="liquidations">Liquidaciones y cobros</TabsTrigger>
+                <TabsTrigger value="incidents">Incidencias</TabsTrigger>
+              </TabsList>
+              <TabsContent value="summary" className="space-y-3">
+                {detailInventory.map((item) => (
+                  <div key={item.id} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-6">
+                    <div className="sm:col-span-2"><p className="font-medium">{item.recipe_name}</p><p className="text-xs text-muted-foreground">Inventario consignado</p></div>
+                    <div><p className="text-xs text-muted-foreground">Entregado</p><p className="font-semibold">{item.delivered_qty}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Vendidas</p><p className="font-semibold">{item.sold_qty}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Devueltas</p><p className="font-semibold">{item.returned_qty}</p></div>
+                    <div><p className="text-xs text-muted-foreground">Disponibles</p><p className="font-semibold">{item.available_qty}</p></div>
+                  </div>
+                ))}
+                {detailInventory.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay inventario asociado a esta consignación.</p>}
+              </TabsContent>
+              <TabsContent value="deliveries" className="space-y-3">
+                {detailDeliveries.map((delivery) => (
+                  <div key={delivery.id} className="rounded-lg border p-3">
+                    <div className="flex justify-between gap-3"><p className="font-medium">Entrega del {delivery.delivery_date}</p><p className="text-sm text-muted-foreground">{delivery.receiver_name || "Sin receptor"}</p></div>
+                    {deliveryItems.filter((item) => item.delivery_id === delivery.id).map((item) => (
+                      <div key={item.id} className="mt-2 flex justify-between border-t pt-2 text-sm">
+                        <span>{item.recipe_name} × {item.quantity}</span>
+                        <span className="font-medium">{currency(item.line_total)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {detailDeliveries.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay entregas registradas.</p>}
+              </TabsContent>
+              <TabsContent value="sales" className="space-y-3">
+                {detailSales.map((sale) => (
+                  <div key={sale.id} className="rounded-lg border p-3">
+                    <div className="flex justify-between gap-3"><p className="font-medium">Venta del {sale.report_date}</p><p className="font-semibold">{currency(sale.business_total)} netos</p></div>
+                    {saleItems.filter((item) => item.sale_id === sale.id).map((item) => (
+                      <div key={item.id} className="mt-2 flex flex-wrap justify-between gap-2 border-t pt-2 text-sm">
+                        <span>{item.recipe_name} × {item.quantity}</span>
+                        <span>Bruto {currency(item.line_gross)} · Comisión {currency(item.line_commission)} · Neto {currency(item.line_net)}</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {detailSales.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay ventas aplicadas.</p>}
+              </TabsContent>
+              <TabsContent value="returns" className="space-y-3">
+                {detailReturns.map((item) => (
+                  <div key={item.id} className="flex justify-between gap-3 rounded-lg border p-3">
+                    <div><p className="font-medium">{item.quantity} unidades · {item.physical_status}</p><p className="text-xs text-muted-foreground">{item.returned_at}</p></div>
+                    <p className="text-sm">{item.reason || "Sin motivo"}</p>
+                  </div>
+                ))}
+                {detailReturns.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay devoluciones.</p>}
+              </TabsContent>
+              <TabsContent value="liquidations" className="space-y-3">
+                {detailLiquidations.map((liquidation) => (
+                  <div key={liquidation.id} className="rounded-lg border p-3">
+                    <div className="grid gap-2 sm:grid-cols-4">
+                      <div><p className="text-xs text-muted-foreground">Estado</p><p className="font-medium">{liquidation.status}</p></div>
+                      <div><p className="text-xs text-muted-foreground">Neto correspondiente</p><p className="font-medium">{currency(liquidation.business_total)}</p></div>
+                      <div><p className="text-xs text-muted-foreground">Pagado</p><p className="font-medium">{currency(liquidation.paid_total)}</p></div>
+                      <div><p className="text-xs text-muted-foreground">Pendiente</p><p className="font-semibold">{currency(liquidation.balance_total)}</p></div>
+                    </div>
+                    {payments.filter((payment) => payment.liquidation_id === liquidation.id).map((payment) => (
+                      <div key={payment.id} className="mt-2 flex flex-wrap justify-between gap-2 border-t pt-2 text-sm">
+                        <span>{payment.payment_date} · {payment.payment_method}</span>
+                        <span className="font-medium">{currency(payment.amount)}{payment.reference ? ` · ${payment.reference}` : ""}</span>
+                      </div>
+                    ))}
+                  </div>
+                ))}
+                {detailLiquidations.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay liquidaciones ni cobros.</p>}
+              </TabsContent>
+              <TabsContent value="incidents" className="space-y-3">
+                {detailIncidents.map((item) => (
+                  <div key={item.id} className="flex justify-between gap-3 rounded-lg border p-3">
+                    <div><p className="font-medium">{item.incident_type} · {item.quantity} unidad(es)</p><p className="text-xs text-muted-foreground">{item.resolution}</p></div>
+                    <p className="text-sm">{item.description || "Sin descripción"}</p>
+                  </div>
+                ))}
+                {detailIncidents.length === 0 && <p className="py-8 text-center text-sm text-muted-foreground">No hay incidencias.</p>}
+              </TabsContent>
+            </Tabs>
+          </DialogContent>
+        </Dialog>
+      )}
       <Tabs value={tab} onValueChange={setTab}>
         <TabsList className="h-auto flex-wrap justify-start">
           <TabsTrigger value="establishments"><Building2 className="mr-2 h-4 w-4" />Establecimientos</TabsTrigger>
@@ -393,8 +561,8 @@ export function ConsignmentsPage() {
           <TabsTrigger value="assets"><MonitorCog className="mr-2 h-4 w-4" />Activos</TabsTrigger>
           <TabsTrigger value="visits"><CalendarClock className="mr-2 h-4 w-4" />Visitas</TabsTrigger>
         </TabsList>
-        <TabsContent value="establishments"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Establecimientos</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Nuevo</Button></CardHeader><CardContent>{loading ? <p>Cargando...</p> : establishments.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay establecimientos registrados.</p> : <div className="grid gap-3 md:grid-cols-2">{establishments.map((item) => <div key={item.id} className="rounded-lg border p-4"><p className="font-semibold">{item.commercial_name}</p><p className="text-sm text-muted-foreground">{item.owner_name || "Propietario no registrado"} · {item.phone || "Sin teléfono"}</p><p className="mt-2 text-sm">{item.address || "Sin dirección"}{item.city ? ` · ${item.city}` : ""}</p><p className="mt-2 text-xs uppercase text-muted-foreground">{item.status}</p></div>)}</div>}</CardContent></Card></TabsContent>
-        <TabsContent value="consignments"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Consignaciones e inventario</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Nueva entrega</Button></CardHeader><CardContent className="space-y-3">{consignments.map((item) => <div key={item.id} className="flex flex-wrap justify-between gap-3 rounded-lg border p-3"><div><p className="font-medium">{item.code}</p><p className="text-xs text-muted-foreground">{item.establishments?.commercial_name || "Establecimiento"} · {item.delivery_date}</p></div><div className="text-right"><p className="font-semibold">{currency(item.gross_total)}</p><p className="text-xs text-muted-foreground">{item.status}</p></div></div>)}</CardContent></Card></TabsContent>
+        <TabsContent value="establishments"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Establecimientos</CardTitle><Button size="sm" onClick={startNewEstablishment}>Nuevo</Button></CardHeader><CardContent>{loading ? <p>Cargando...</p> : establishments.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay establecimientos registrados.</p> : <div className="grid gap-3 md:grid-cols-2">{establishments.map((item) => <div key={item.id} className="rounded-lg border p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-semibold">{item.commercial_name}</p><p className="text-sm text-muted-foreground">{item.owner_name || "Propietario no registrado"} · {item.phone || "Sin teléfono"}</p><p className="mt-2 text-sm">{item.address || "Sin dirección"}{item.city ? ` · ${item.city}` : ""}</p><p className="mt-2 text-xs uppercase text-muted-foreground">{item.status}</p></div><Button size="sm" variant="outline" onClick={() => startEditingEstablishment(item)}><Pencil className="mr-2 h-4 w-4" />Editar</Button></div></div>)}</div>}</CardContent></Card></TabsContent>
+        <TabsContent value="consignments"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Consignaciones e inventario</CardTitle><Button size="sm" onClick={() => { setEditingEstablishmentId(null); setTab("consignments"); setOpen(true); }}>Nueva entrega</Button></CardHeader><CardContent className="space-y-3">{consignments.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3"><div><p className="font-medium">{item.code}</p><p className="text-xs text-muted-foreground">{item.establishments?.commercial_name || "Establecimiento"} · {item.delivery_date}</p></div><div className="flex items-center gap-3"><div className="text-right"><p className="font-semibold">{currency(item.gross_total)}</p><p className="text-xs text-muted-foreground">{item.status}</p></div><Button size="sm" variant="outline" onClick={() => { setSelectedConsignmentId(item.id); setDetailTab("summary"); setDetailOpen(true); }}><Eye className="mr-2 h-4 w-4" />Ver detalles</Button></div></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="sales"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Ventas reportadas</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Registrar venta</Button></CardHeader><CardContent>{sales.map((item) => <div key={item.id} className="flex justify-between border-b py-3 last:border-0"><div><p className="font-medium">{item.report_date}</p><p className="text-xs text-muted-foreground">Comisión: {currency(item.commission_total)}</p></div><div className="text-right"><p className="font-semibold">{currency(item.business_total)}</p><p className="text-xs text-muted-foreground">Bruto {currency(item.gross_total)}</p></div></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="liquidations"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Liquidaciones y cobros</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Registrar pago</Button></CardHeader><CardContent>{liquidations.map((item) => <div key={item.id} className="flex justify-between border-b py-3 last:border-0"><div><p className="font-medium">{item.status}</p><p className="text-xs text-muted-foreground">Recibido {currency(item.paid_total)}</p></div><p className="font-semibold">{currency(item.balance_total)} pendiente</p></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="returns"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Devoluciones</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Registrar devolución</Button></CardHeader><CardContent>{returns.map((item) => <div key={item.id} className="flex justify-between border-b py-3"><div><p className="font-medium">{item.quantity} unidades · {item.physical_status}</p><p className="text-xs text-muted-foreground">{item.returned_at}</p></div><p className="text-sm">{item.reason || "Sin motivo"}</p></div>)}</CardContent></Card></TabsContent>
