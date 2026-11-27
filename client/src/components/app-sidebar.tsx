@@ -6,6 +6,7 @@ import {
   Receipt, TrendingDown, Landmark, Globe, CalendarClock, PencilRuler,
   Megaphone, Settings, PanelsTopLeft, LogOut, ChevronDown,
   Store,
+  ShieldCheck,
 } from "lucide-react";
 import {
   Sidebar, SidebarContent, SidebarFooter, SidebarGroup, SidebarGroupContent,
@@ -49,6 +50,7 @@ const groups: { title: string; items: NavItem[] }[] = [
   { title: "Administración", items: [
     { title: "Productos web", url: "/administracion/productos-web", icon: PanelsTopLeft },
     { title: "Configuración web", url: "/administracion/configuracion-web", icon: Settings },
+    { title: "Configuración Fiscal / SAR", url: "/administracion/configuracion-fiscal-sar", icon: ShieldCheck },
   ] },
 ];
 

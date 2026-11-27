@@ -65,9 +65,12 @@ import {
 import { useReactToPrint } from "react-to-print";
 import {
   fetchPrintBranding,
+  getInvoiceFiscalRates,
+  getLabelGravamen,
   getBusinessLogoUrl,
   getBusinessName,
   imprimirEnMovil,
+  type FiscalRates,
   type PrintBranding,
 } from "@/lib/factura-print";
 
@@ -88,20 +91,26 @@ interface LineaItem {
   tipoGravamen: TipoGravamen;
 }
 
-// ─── Helpers ─────────────────────────────────────────────────────────────────
-function calcularLinea(l: LineaItem) {
-  const sub = l.cantidad * l.precioUnitario - l.descuento;
-  const tasa =
-    l.tipoGravamen === "gravado_15"
-      ? 0.15
-      : l.tipoGravamen === "gravado_18"
-        ? 0.18
-        : 0;
-  const isv = sub * tasa;
-  return { sub, isv, total: sub + isv };
+function redondearMoneda(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-function calcularTotales(lineas: LineaItem[]) {
+// ─── Helpers ─────────────────────────────────────────────────────────────────
+function calcularLinea(l: LineaItem, rates: FiscalRates = {}) {
+  const sub = redondearMoneda(
+    l.cantidad * l.precioUnitario - l.descuento,
+  );
+  const tasa =
+    l.tipoGravamen === "gravado_15"
+      ? (rates.tasa_isv_15 ?? 15) / 100
+      : l.tipoGravamen === "gravado_18"
+        ? (rates.tasa_isv_18 ?? 18) / 100
+        : 0;
+  const isv = redondearMoneda(sub * tasa);
+  return { sub, isv, total: redondearMoneda(sub + isv) };
+}
+
+function calcularTotales(lineas: LineaItem[], rates: FiscalRates = {}) {
   let subtotal = 0,
     exentos = 0,
     exonerados = 0,
@@ -112,7 +121,7 @@ function calcularTotales(lineas: LineaItem[]) {
     isv18 = 0;
 
   for (const l of lineas) {
-    const { sub, isv } = calcularLinea(l);
+    const { sub, isv } = calcularLinea(l, rates);
     subtotal += sub;
     if (l.tipoGravamen === "exento") exentos += sub;
     else if (l.tipoGravamen === "exonerado") exonerados += sub;
@@ -177,8 +186,23 @@ function PrintFactura({
   branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
-  const totales = calcularTotales(lineas);
-  const businessName = getBusinessName(dfact, branding);
+  const rates = getInvoiceFiscalRates(factura, dfact);
+  const totales = calcularTotales(lineas, rates);
+  const fiscalSnapshot = factura?.fiscal_snapshot ?? {};
+  const issuer = fiscalSnapshot.emisor ?? {};
+  const businessName =
+    issuer.nombre_comercial ??
+    factura?.emisor_nombre_comercial ??
+    getBusinessName(dfact, branding);
+  const cai = fiscalSnapshot.cai ?? factura?.cai ?? dfact?.cai;
+  const rangeStart =
+    fiscalSnapshot.rango_inicio ?? factura?.rango_inicio ?? dfact?.rango_inicio;
+  const rangeEnd =
+    fiscalSnapshot.rango_fin ?? factura?.rango_fin ?? dfact?.rango_fin;
+  const validityDate =
+    fiscalSnapshot.fecha_limite ?? factura?.fecha_limite ?? dfact?.fecha_limite;
+  const legalText =
+    fiscalSnapshot.texto_legal ?? factura?.texto_legal ?? dfact?.texto_legal;
 
   return (
     <div
@@ -233,21 +257,31 @@ function PrintFactura({
       >
         <div style={{ maxWidth: "280px" }}>
           <p style={{ fontWeight: "bold", fontSize: "11px" }}>CLIENTE</p>
-          <p>RTN: {factura.clienteRtn || "—"}</p>
-          <p>Nombre: {factura.clienteNombre}</p>
-          <p>Dirección: {factura.clienteDireccion || "—"}</p>
+          <p>RTN: {factura.clienteRtn || factura.cliente_rtn || "—"}</p>
+          <p>Nombre: {factura.clienteNombre || factura.cliente_nombre}</p>
+          <p>Dirección: {factura.clienteDireccion || factura.cliente_direccion || "—"}</p>
           <p style={{ marginTop: "8px" }}>
-            Fecha Emisión: {new Date().toLocaleDateString("es-HN")}
+            Fecha Emisión:{" "}
+            {factura.fecha_hora_emision
+              ? new Date(factura.fecha_hora_emision).toLocaleString("es-HN")
+              : factura.fecha_emision || new Date().toLocaleDateString("es-HN")}
           </p>
-          <p>No. Documento: {factura.numero}</p>
+          <p>No. Documento: {factura.numero || factura.numero_factura}</p>
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
           <p style={{ fontSize: "22px", fontWeight: "bold" }}>FACTURA</p>
-          <p style={{ fontWeight: "bold" }}>{businessName}</p>
-          <p style={{ fontSize: "11px" }}>{dfact?.direccion || ""}</p>
-          <p>RTN: {dfact?.rtn || ""}</p>
-          <p>Teléfono: {dfact?.telefono || ""}</p>
-          <p>Email: {dfact?.email || ""}</p>
+          <p style={{ fontWeight: "bold" }}>
+            {issuer.nombre ?? factura?.emisor_nombre ?? businessName}
+          </p>
+          <p style={{ fontSize: "11px" }}>
+            {issuer.direccion ?? factura?.emisor_direccion ?? dfact?.direccion ?? ""}
+          </p>
+          <p>RTN: {issuer.rtn ?? factura?.emisor_rtn ?? dfact?.rtn ?? ""}</p>
+          <p>
+            Teléfono:{" "}
+            {issuer.telefono ?? factura?.emisor_telefono ?? dfact?.telefono ?? ""}
+          </p>
+          <p>Email: {issuer.email ?? factura?.emisor_email ?? dfact?.email ?? ""}</p>
         </div>
       </div>
 
@@ -273,7 +307,7 @@ function PrintFactura({
         </thead>
         <tbody>
           {lineas.map((l) => {
-            const { sub } = calcularLinea(l);
+            const { sub } = calcularLinea(l, rates);
             return (
               <tr key={l.id} style={{ borderBottom: "1px solid #ddd" }}>
                 <td
@@ -295,7 +329,7 @@ function PrintFactura({
                   {l.descuento.toFixed(2)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
-                  {LABEL_GRAVAMEN[l.tipoGravamen]}
+                  {getLabelGravamen(l.tipoGravamen, rates)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
                   {sub.toFixed(2)}
@@ -321,10 +355,10 @@ function PrintFactura({
               ["Valores Exentos", totales.exentos],
               ["Valores Exonerados", totales.exonerados],
               ["Valores Alícuota Tasa Cero", totales.tasaCero],
-              ["Monto Gravable ISV 15%", totales.grav15],
-              ["ISV 15%", totales.isv15],
-              ["Monto Gravable ISV 18%", totales.grav18],
-              ["ISV 18%", totales.isv18],
+              [`Monto Gravable ISV ${rates.tasa_isv_15 ?? 15}%`, totales.grav15],
+              [`ISV ${rates.tasa_isv_15 ?? 15}%`, totales.isv15],
+              [`Monto Gravable ISV ${rates.tasa_isv_18 ?? 18}%`, totales.grav18],
+              [`ISV ${rates.tasa_isv_18 ?? 18}%`, totales.isv18],
             ].map(([lbl, val]) => (
               <tr key={lbl as string}>
                 <td style={{ padding: "2px 8px" }}>{lbl as string}</td>
@@ -372,12 +406,13 @@ function PrintFactura({
           color: "#555",
         }}
       >
-        <p>CAI: {dfact?.cai || "—"}</p>
+        <p>CAI: {cai || "—"}</p>
         <p>
-          Rango Autorizado: {dfact?.rango_inicio || "—"} al{" "}
-          {dfact?.rango_fin || "—"}
+          Rango Autorizado: {rangeStart || "—"} al{" "}
+          {rangeEnd || "—"}
         </p>
-        <p>Fecha Límite de Emisión: {dfact?.fecha_limite || "—"}</p>
+        <p>Fecha Límite de Emisión: {validityDate || "—"}</p>
+        {legalText && <p>{legalText}</p>}
       </div>
     </div>
   );
@@ -391,17 +426,32 @@ function buildFacturaHtml(
   logoSrc: string,
   branding?: PrintBranding | null,
 ): string {
-  const businessName = getBusinessName(dfact, branding);
-  const totales = calcularTotales(lineas);
+  const rates = getInvoiceFiscalRates(factura, dfact);
+  const fiscalSnapshot = factura?.fiscal_snapshot ?? {};
+  const issuer = fiscalSnapshot.emisor ?? {};
+  const businessName =
+    issuer.nombre_comercial ??
+    factura?.emisor_nombre_comercial ??
+    getBusinessName(dfact, branding);
+  const cai = fiscalSnapshot.cai ?? factura?.cai ?? dfact?.cai;
+  const rangeStart =
+    fiscalSnapshot.rango_inicio ?? factura?.rango_inicio ?? dfact?.rango_inicio;
+  const rangeEnd =
+    fiscalSnapshot.rango_fin ?? factura?.rango_fin ?? dfact?.rango_fin;
+  const validityDate =
+    fiscalSnapshot.fecha_limite ?? factura?.fecha_limite ?? dfact?.fecha_limite;
+  const legalText =
+    fiscalSnapshot.texto_legal ?? factura?.texto_legal ?? dfact?.texto_legal;
+  const totales = calcularTotales(lineas, rates);
   const filas = lineas
     .map((l) => {
-      const { sub } = calcularLinea(l);
+      const { sub } = calcularLinea(l, rates);
       return `<tr style="border-bottom:1px solid #ddd">
         <td style="padding:4px 6px 4px 0;font-size:11px;word-break:break-word">${l.descripcion}</td>
         <td style="text-align:right;font-size:11px">${l.cantidad}</td>
         <td style="text-align:right;font-size:11px">${l.precioUnitario.toFixed(2)}</td>
         <td style="text-align:right;font-size:11px">${l.descuento.toFixed(2)}</td>
-        <td style="text-align:right;font-size:11px">${LABEL_GRAVAMEN[l.tipoGravamen]}</td>
+        <td style="text-align:right;font-size:11px">${getLabelGravamen(l.tipoGravamen, rates)}</td>
         <td style="text-align:right;font-size:11px">${sub.toFixed(2)}</td>
       </tr>`;
     })
@@ -412,10 +462,10 @@ function buildFacturaHtml(
     ["Valores Exentos", totales.exentos],
     ["Valores Exonerados", totales.exonerados],
     ["Valores Alícuota Tasa Cero", totales.tasaCero],
-    ["Monto Gravable ISV 15%", totales.grav15],
-    ["ISV 15%", totales.isv15],
-    ["Monto Gravable ISV 18%", totales.grav18],
-    ["ISV 18%", totales.isv18],
+    [`Monto Gravable ISV ${rates.tasa_isv_15 ?? 15}%`, totales.grav15],
+    [`ISV ${rates.tasa_isv_15 ?? 15}%`, totales.isv15],
+    [`Monto Gravable ISV ${rates.tasa_isv_18 ?? 18}%`, totales.grav18],
+    [`ISV ${rates.tasa_isv_18 ?? 18}%`, totales.isv18],
   ]
     .map(
       ([lbl, val]) =>
@@ -452,16 +502,16 @@ function buildFacturaHtml(
       <p>RTN: ${factura.clienteRtn || "—"}</p>
       <p>Nombre: ${factura.clienteNombre}</p>
       <p>Dirección: ${factura.clienteDireccion || "—"}</p>
-      <p style="margin-top:6px">Fecha Emisión: ${new Date().toLocaleDateString("es-HN")}</p>
+      <p style="margin-top:6px">Fecha Emisión: ${factura.fecha_hora_emision ? new Date(factura.fecha_hora_emision).toLocaleString("es-HN") : factura.fecha_emision || new Date().toLocaleDateString("es-HN")}</p>
       <p>No. Documento: ${factura.numero}</p>
     </div>
     <div style="text-align:right;max-width:48%">
       <p style="font-size:20px;font-weight:bold">FACTURA</p>
-      <p style="font-weight:bold">${businessName}</p>
-      <p style="font-size:11px">${dfact?.direccion || ""}</p>
-      <p>RTN: ${dfact?.rtn || ""}</p>
-      <p>Teléfono: ${dfact?.telefono || ""}</p>
-      <p>Email: ${dfact?.email || ""}</p>
+      <p style="font-weight:bold">${issuer.nombre ?? factura?.emisor_nombre ?? businessName}</p>
+      <p style="font-size:11px">${issuer.direccion ?? factura?.emisor_direccion ?? dfact?.direccion ?? ""}</p>
+      <p>RTN: ${issuer.rtn ?? factura?.emisor_rtn ?? dfact?.rtn ?? ""}</p>
+      <p>Teléfono: ${issuer.telefono ?? factura?.emisor_telefono ?? dfact?.telefono ?? ""}</p>
+      <p>Email: ${issuer.email ?? factura?.emisor_email ?? dfact?.email ?? ""}</p>
     </div>
   </div>
   <hr />
@@ -496,9 +546,10 @@ function buildFacturaHtml(
   </div>
   <div style="flex:1"></div>
   <div style="border-top:1px solid #ccc;padding-top:8px;margin-top:14px;font-size:10px;color:#555">
-    <p>CAI: ${dfact?.cai || "—"}</p>
-    <p>Rango Autorizado: ${dfact?.rango_inicio || "—"} al ${dfact?.rango_fin || "—"}</p>
-    <p>Fecha Límite de Emisión: ${dfact?.fecha_limite || "—"}</p>
+    <p>CAI: ${cai || "—"}</p>
+    <p>Rango Autorizado: ${rangeStart || "—"} al ${rangeEnd || "—"}</p>
+    <p>Fecha Límite de Emisión: ${validityDate || "—"}</p>
+    ${legalText ? `<p>${legalText}</p>` : ""}
   </div>
 </div>
 <script>window.onload=function(){window.print();}</script>
@@ -524,6 +575,14 @@ export default function Facturar() {
       return Array.isArray(data) && data.length > 0 ? data[0] : null;
     },
   });
+
+  const fiscalRates = useMemo(
+    () => ({
+      tasa_isv_15: dfact?.tasa_isv_15,
+      tasa_isv_18: dfact?.tasa_isv_18,
+    }),
+    [dfact?.tasa_isv_15, dfact?.tasa_isv_18],
+  );
 
   const { data: branding } = useQuery({
     queryKey: ["print_business_branding"],
@@ -682,7 +741,7 @@ export default function Facturar() {
     setMlDescuento(String(l.descuento));
     setMlGravamen(l.tipoGravamen);
     setMlCatalogoId("");
-    const { total } = calcularLinea(l);
+    const { total } = calcularLinea(l, fiscalRates);
     setMlTotal(total.toFixed(2));
     setOpenDescCombo(false);
     setDescSearch("");
@@ -770,7 +829,7 @@ export default function Facturar() {
       )
     : "---";
 
-  const totales = calcularTotales(lineas);
+  const totales = calcularTotales(lineas, fiscalRates);
 
   // ── Líneas (addLinea ahora abre modal)
   function removeLinea(id: string) {
@@ -838,18 +897,7 @@ export default function Facturar() {
 
     setSaving(true);
     try {
-      const numero = generarCorrelativo(
-        dfact.prefijo_establecimiento,
-        dfact.prefijo_punto_emision,
-        dfact.prefijo_tipo_doc,
-        dfact.correlativo_actual,
-      );
-
       const payload = {
-        numero_factura: numero,
-        cai: dfact.cai,
-        fecha_emision: new Date().toISOString().substring(0, 10),
-        fecha_limite: dfact.fecha_limite,
         cliente_nombre: clienteNombre,
         cliente_rtn: clienteRtn || null,
         cliente_direccion: clienteDireccion || null,
@@ -870,21 +918,12 @@ export default function Facturar() {
         estado: "emitida",
       };
 
-      const { data: facInserted, error: facError } = await supabase
-        .from("facturas")
-        .insert([payload])
-        .select()
-        .single();
-
-      if (facError) throw facError;
-
       // Insertar detalles
       const detalles = lineas
         .filter((l) => l.descripcion.trim())
         .map((l, i) => {
-          const { sub, isv, total } = calcularLinea(l);
+          const { sub, isv, total } = calcularLinea(l, fiscalRates);
           return {
-            factura_id: facInserted.id,
             linea: i + 1,
             descripcion: l.descripcion,
             cantidad: l.cantidad,
@@ -897,21 +936,15 @@ export default function Facturar() {
           };
         });
 
-      if (detalles.length > 0) {
-        const { error: detError } = await supabase
-          .from("detalle_facturas")
-          .insert(detalles);
-        if (detError) throw detError;
+      const { data: facInserted, error: facError } = await supabase.rpc(
+        "emitir_factura",
+        { p_factura: payload, p_detalles: detalles },
+      );
+      if (facError) throw facError;
+      if (!facInserted?.numero_factura) {
+        throw new Error("La función de emisión no devolvió el correlativo de la factura.");
       }
-
-      // Incrementar correlativo
-      await supabase
-        .from("datos_facturacion")
-        .update({
-          correlativo_actual: dfact.correlativo_actual + 1,
-          updated_at: new Date().toISOString(),
-        })
-        .eq("id", dfact.id);
+      const numero = facInserted.numero_factura;
 
       queryClient.invalidateQueries({ queryKey: ["datos_facturacion"] });
       queryClient.invalidateQueries({ queryKey: ["facturas"] });
@@ -925,6 +958,7 @@ export default function Facturar() {
       const lineasSnapshot = [...lineas];
 
       setPrintData({
+        ...facInserted,
         numero,
         clienteNombre,
         clienteRtn,
@@ -1175,7 +1209,7 @@ export default function Facturar() {
                     </TableRow>
                   ) : (
                     lineas.map((linea) => {
-                      const { sub } = calcularLinea(linea);
+                      const { sub } = calcularLinea(linea, fiscalRates);
                       return (
                         <TableRow
                           key={linea.id}
@@ -1199,7 +1233,7 @@ export default function Facturar() {
                           </TableCell>
                           <TableCell className="py-2">
                             <Badge variant="outline" className="text-xs">
-                              {LABEL_GRAVAMEN[linea.tipoGravamen]}
+                              {getLabelGravamen(linea.tipoGravamen, fiscalRates)}
                             </Badge>
                           </TableCell>
                           <TableCell className="py-2 text-right font-mono font-semibold">
@@ -1275,10 +1309,10 @@ export default function Facturar() {
                 ["Valores Exentos", totales.exentos],
                 ["Valores Exonerados", totales.exonerados],
                 ["Valores Alícuota Tasa Cero", totales.tasaCero],
-                ["Monto Gravable ISV 15%", totales.grav15],
-                ["ISV 15%", totales.isv15],
-                ["Monto Gravable ISV 18%", totales.grav18],
-                ["ISV 18%", totales.isv18],
+                [`Monto Gravable ISV ${fiscalRates.tasa_isv_15 ?? 15}%`, totales.grav15],
+                [`ISV ${fiscalRates.tasa_isv_15 ?? 15}%`, totales.isv15],
+                [`Monto Gravable ISV ${fiscalRates.tasa_isv_18 ?? 18}%`, totales.grav18],
+                [`ISV ${fiscalRates.tasa_isv_18 ?? 18}%`, totales.isv18],
               ].map(([lbl, val]) => (
                 <div
                   key={lbl as string}
@@ -1560,10 +1594,10 @@ export default function Facturar() {
                 </SelectTrigger>
                 <SelectContent>
                   <SelectItem value="gravado_15">
-                    ISV 15% — Tasa general
+                    ISV {fiscalRates.tasa_isv_15 ?? 15}% — Tasa general
                   </SelectItem>
                   <SelectItem value="gravado_18">
-                    ISV 18% — Bebidas alcohólicas / tabaco
+                    ISV {fiscalRates.tasa_isv_18 ?? 18}% — Bebidas alcohólicas / tabaco
                   </SelectItem>
                   <SelectItem value="exento">Exento de ISV</SelectItem>
                   <SelectItem value="exonerado">
@@ -1603,7 +1637,7 @@ export default function Facturar() {
                 descuento: parseFloat(mlDescuento) || 0,
                 tipoGravamen: mlGravamen,
               };
-              const { sub, isv, total } = calcularLinea(temp);
+              const { sub, isv, total } = calcularLinea(temp, fiscalRates);
               return (
                 <div className="bg-muted/40 rounded-lg p-3 text-sm grid grid-cols-2 sm:grid-cols-4 gap-2">
                   <div>

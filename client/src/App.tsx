@@ -24,6 +24,7 @@ import { InventoryTakesPage, SoapStockPage } from "@/pages/inventory-pages";
 import { CollectionRemindersPage, CustomOrdersPage, ReservationsPage } from "@/pages/commercial-pages";
 import { ExpensesPage, LoansPage, PurchasesPage } from "@/pages/finance-operations-pages";
 import Cotizar from "@/pages/cotizar";
+import ConfiguracionFiscalSar from "@/pages/configuracion-fiscal-sar";
 import NotFound from "@/pages/not-found";
 import { ConsignmentsPage } from "@/pages/consignments-pages";
 
@@ -128,6 +129,7 @@ function Router() {
       <Route path="/administracion/configuracion-web">
         {() => <SettingsPage title="Configuración web" description="Contenido y enlaces visibles en el catálogo público." fields={[{ name: "business_name", label: "Nombre del negocio" }, { name: "tagline", label: "Eslogan" }, { name: "logo_path", label: "Ruta del logo" }, { name: "about_text", label: "Acerca de" }, { name: "phone", label: "Teléfono" }, { name: "whatsapp_phone", label: "WhatsApp" }, { name: "email", label: "Correo" }, { name: "address", label: "Dirección" }, { name: "tiktok_url", label: "TikTok" }, { name: "facebook_url", label: "Facebook" }, { name: "instagram_url", label: "Instagram" }]} />}
       </Route>
+      <Route path="/administracion/configuracion-fiscal-sar" component={ConfiguracionFiscalSar} />
       <Route component={NotFound} />
     </Switch>
   );
@@ -157,6 +159,7 @@ const searchRoutes = [
   ["Consignaciones", "/consignaciones"],
   ["Productos web", "/administracion/productos-web"],
   ["Configuración web", "/administracion/configuracion-web"],
+  ["Configuración Fiscal / SAR", "/administracion/configuracion-fiscal-sar"],
 ] as const;
 
 export default function App() {

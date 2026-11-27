@@ -58,6 +58,7 @@ import {
   calcularLinea,
   fetchLogoBase64,
   fetchPrintBranding,
+  type FiscalRates,
   getBusinessLogoUrl,
   getBusinessName,
   type LineaItem,
@@ -149,6 +150,11 @@ export default function CotizacionesEmitidas() {
     queryFn: fetchPrintBranding,
   });
 
+  const fiscalRates: FiscalRates = {
+    tasa_isv_15: dfact?.tasa_isv_15,
+    tasa_isv_18: dfact?.tasa_isv_18,
+  };
+
   // ── Filtrado
   const q = search.toLowerCase().trim();
   const filtradas = cotizaciones.filter((c: any) => {
@@ -195,7 +201,7 @@ export default function CotizacionesEmitidas() {
 
     const filas = printLineas
       .map((l) => {
-        const { sub } = calcularLinea(l);
+        const { sub } = calcularLinea(l, fiscalRates);
         return `<tr style="border-bottom:1px solid #ddd">
         <td style="padding:4px 0;font-size:11px;word-break:break-word">${l.descripcion}</td>
         <td style="text-align:right;font-size:11px">${l.cantidad}</td>

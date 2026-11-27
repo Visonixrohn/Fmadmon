@@ -62,6 +62,7 @@ import {
   LABEL_GRAVAMEN,
   fetchLogoBase64,
   fetchPrintBranding,
+  getLabelGravamen,
   getBusinessLogoUrl,
   getBusinessName,
   type PrintBranding,
@@ -86,7 +87,11 @@ export function PrintCotizacion({
   branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
-  const totales = calcularTotales(lineas);
+  const rates = {
+    tasa_isv_15: dfact?.tasa_isv_15,
+    tasa_isv_18: dfact?.tasa_isv_18,
+  };
+  const totales = calcularTotales(lineas, rates);
   const businessName = getBusinessName(dfact, branding);
 
   return (
@@ -214,7 +219,7 @@ export function PrintCotizacion({
         </thead>
         <tbody>
           {lineas.map((l) => {
-            const { sub } = calcularLinea(l);
+            const { sub } = calcularLinea(l, rates);
             return (
               <tr key={l.id} style={{ borderBottom: "1px solid #ddd" }}>
                 <td
@@ -236,7 +241,7 @@ export function PrintCotizacion({
                   {l.descuento.toFixed(2)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
-                  {LABEL_GRAVAMEN[l.tipoGravamen]}
+                  {getLabelGravamen(l.tipoGravamen, rates)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
                   {sub.toFixed(2)}
@@ -270,14 +275,14 @@ export function PrintCotizacion({
                 : []),
               ...(totales.grav15 > 0
                 ? [
-                    ["Monto Gravable ISV 15%", totales.grav15],
-                    ["ISV 15%", totales.isv15],
+                    [`Monto Gravable ISV ${rates.tasa_isv_15 ?? 15}%`, totales.grav15],
+                    [`ISV ${rates.tasa_isv_15 ?? 15}%`, totales.isv15],
                   ]
                 : []),
               ...(totales.grav18 > 0
                 ? [
-                    ["Monto Gravable ISV 18%", totales.grav18],
-                    ["ISV 18%", totales.isv18],
+                    [`Monto Gravable ISV ${rates.tasa_isv_18 ?? 18}%`, totales.grav18],
+                    [`ISV ${rates.tasa_isv_18 ?? 18}%`, totales.isv18],
                   ]
                 : []),
             ].map(([lbl, val]) => (
@@ -369,6 +374,14 @@ export default function Cotizar() {
       return Array.isArray(data) && data.length > 0 ? data[0] : null;
     },
   });
+
+  const fiscalRates = useMemo(
+    () => ({
+      tasa_isv_15: dfact?.tasa_isv_15,
+      tasa_isv_18: dfact?.tasa_isv_18,
+    }),
+    [dfact?.tasa_isv_15, dfact?.tasa_isv_18],
+  );
 
   const { data: branding } = useQuery({
     queryKey: ["print_business_branding"],
@@ -527,7 +540,7 @@ export default function Cotizar() {
     setMlPrecio(String(l.precioUnitario));
     setMlDescuento(String(l.descuento));
     setMlGravamen(l.tipoGravamen);
-    const { total } = calcularLinea(l);
+    const { total } = calcularLinea(l, fiscalRates);
     setMlTotal(total.toFixed(2));
     setMlManual(true);
     setOpenDescCombo(false);
@@ -588,7 +601,7 @@ export default function Cotizar() {
     setLineas((prev) => prev.filter((l) => l.id !== id));
   }
 
-  const totales = calcularTotales(lineas);
+  const totales = calcularTotales(lineas, fiscalRates);
 
   // ── Imprimir (desktop)
   const handlePrint = useReactToPrint({
@@ -603,17 +616,17 @@ export default function Cotizar() {
   const handleMobilePrint = useCallback(async () => {
     if (!printData) return;
     const lineasSnap: LineaItem[] = printData.lineas ?? [];
-    const tots = calcularTotales(lineasSnap);
+    const tots = calcularTotales(lineasSnap, fiscalRates);
 
     const filas = lineasSnap
       .map((l) => {
-        const { sub } = calcularLinea(l);
+        const { sub } = calcularLinea(l, fiscalRates);
         return `<tr style="border-bottom:1px solid #ddd">
         <td style="padding:4px 0;font-size:11px;word-break:break-word">${l.descripcion}</td>
         <td style="text-align:right;font-size:11px">${l.cantidad}</td>
         <td style="text-align:right;font-size:11px">${l.precioUnitario.toFixed(2)}</td>
         <td style="text-align:right;font-size:11px">${l.descuento.toFixed(2)}</td>
-        <td style="text-align:right;font-size:11px">${LABEL_GRAVAMEN[l.tipoGravamen]}</td>
+        <td style="text-align:right;font-size:11px">${getLabelGravamen(l.tipoGravamen, fiscalRates)}</td>
         <td style="text-align:right;font-size:11px">${sub.toFixed(2)}</td>
       </tr>`;
       })
@@ -625,13 +638,13 @@ export default function Cotizar() {
       ...(tots.grav15 > 0
         ? [
             ["Gravable 15%", tots.grav15],
-            ["ISV 15%", tots.isv15],
+            [`ISV ${fiscalRates.tasa_isv_15 ?? 15}%`, tots.isv15],
           ]
         : []),
       ...(tots.grav18 > 0
         ? [
             ["Gravable 18%", tots.grav18],
-            ["ISV 18%", tots.isv18],
+            [`ISV ${fiscalRates.tasa_isv_18 ?? 18}%`, tots.isv18],
           ]
         : []),
     ]
@@ -664,7 +677,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
     window.open(url, "_blank");
-  }, [printData, dfact, branding]);
+  }, [printData, dfact, branding, fiscalRates]);
 
   // ── Emitir cotización
   async function emitirCotizacion() {
@@ -721,7 +734,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
       const detalles = lineas
         .filter((l) => l.descripcion.trim())
         .map((l, i) => {
-          const { sub, isv, total } = calcularLinea(l);
+          const { sub, isv, total } = calcularLinea(l, fiscalRates);
           return {
             cotizacion_id: cotInserted.id,
             linea: i + 1,
@@ -1040,7 +1053,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                     </TableHeader>
                     <TableBody>
                       {lineas.map((l) => {
-                        const { total } = calcularLinea(l);
+                        const { total } = calcularLinea(l, fiscalRates);
                         return (
                           <TableRow
                             key={l.id}
@@ -1052,7 +1065,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                                 {l.descripcion}
                               </p>
                               <p className="text-xs text-muted-foreground">
-                                {LABEL_GRAVAMEN[l.tipoGravamen]}
+                                {getLabelGravamen(l.tipoGravamen, fiscalRates)}
                               </p>
                             </TableCell>
                             <TableCell className="text-right text-sm">
@@ -1143,13 +1156,13 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                 )}
                 {totales.isv15 > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">ISV 15%</span>
+                    <span className="text-muted-foreground">ISV {fiscalRates.tasa_isv_15 ?? 15}%</span>
                     <span className="font-mono">{lempiras(totales.isv15)}</span>
                   </div>
                 )}
                 {totales.isv18 > 0 && (
                   <div className="flex justify-between">
-                    <span className="text-muted-foreground">ISV 18%</span>
+                    <span className="text-muted-foreground">ISV {fiscalRates.tasa_isv_18 ?? 18}%</span>
                     <span className="font-mono">{lempiras(totales.isv18)}</span>
                   </div>
                 )}
@@ -1387,7 +1400,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                 <SelectContent>
                   {(Object.keys(LABEL_GRAVAMEN) as TipoGravamen[]).map((k) => (
                     <SelectItem key={k} value={k}>
-                      {LABEL_GRAVAMEN[k]}
+                      {getLabelGravamen(k, fiscalRates)}
                     </SelectItem>
                   ))}
                 </SelectContent>

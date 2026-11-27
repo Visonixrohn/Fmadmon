@@ -6,6 +6,19 @@ export interface PrintBranding {
   logo_path: string | null;
 }
 
+export interface FiscalRates {
+  tasa_isv_15?: number | null;
+  tasa_isv_18?: number | null;
+}
+
+export function getInvoiceFiscalRates(factura: any, dfact: any): FiscalRates {
+  const rates = factura?.fiscal_snapshot?.tasas_isv;
+  return {
+    tasa_isv_15: rates?.gravado_15 ?? factura?.tasa_isv_15 ?? dfact?.tasa_isv_15 ?? 15,
+    tasa_isv_18: rates?.gravado_18 ?? factura?.tasa_isv_18 ?? dfact?.tasa_isv_18 ?? 18,
+  };
+}
+
 export async function fetchPrintBranding(): Promise<PrintBranding | null> {
   const { data, error } = await supabase
     .from("web_settings")
@@ -47,20 +60,26 @@ export interface LineaItem {
   tipoGravamen: TipoGravamen;
 }
 
-// ─── Helpers ──────────────────────────────────────────────────────────────────
-export function calcularLinea(l: LineaItem) {
-  const sub = l.cantidad * l.precioUnitario - l.descuento;
-  const tasa =
-    l.tipoGravamen === "gravado_15"
-      ? 0.15
-      : l.tipoGravamen === "gravado_18"
-        ? 0.18
-        : 0;
-  const isv = sub * tasa;
-  return { sub, isv, total: sub + isv };
+function redondearMoneda(value: number) {
+  return Math.round((value + Number.EPSILON) * 100) / 100;
 }
 
-export function calcularTotales(lineas: LineaItem[]) {
+// ─── Helpers ──────────────────────────────────────────────────────────────────
+export function calcularLinea(l: LineaItem, rates: FiscalRates = {}) {
+  const sub = redondearMoneda(
+    l.cantidad * l.precioUnitario - l.descuento,
+  );
+  const tasa =
+    l.tipoGravamen === "gravado_15"
+      ? (rates.tasa_isv_15 ?? 15) / 100
+      : l.tipoGravamen === "gravado_18"
+        ? (rates.tasa_isv_18 ?? 18) / 100
+        : 0;
+  const isv = redondearMoneda(sub * tasa);
+  return { sub, isv, total: redondearMoneda(sub + isv) };
+}
+
+export function calcularTotales(lineas: LineaItem[], rates: FiscalRates = {}) {
   let subtotal = 0,
     exentos = 0,
     exonerados = 0,
@@ -71,7 +90,7 @@ export function calcularTotales(lineas: LineaItem[]) {
     isv18 = 0;
 
   for (const l of lineas) {
-    const { sub, isv } = calcularLinea(l);
+    const { sub, isv } = calcularLinea(l, rates);
     subtotal += sub;
     if (l.tipoGravamen === "exento") exentos += sub;
     else if (l.tipoGravamen === "exonerado") exonerados += sub;
@@ -110,6 +129,15 @@ export const LABEL_GRAVAMEN: Record<TipoGravamen, string> = {
   tasa_cero: "Tasa Cero",
 };
 
+export function getLabelGravamen(
+  tipo: TipoGravamen,
+  rates: FiscalRates = {},
+): string {
+  if (tipo === "gravado_15") return `ISV ${rates.tasa_isv_15 ?? 15}%`;
+  if (tipo === "gravado_18") return `ISV ${rates.tasa_isv_18 ?? 18}%`;
+  return LABEL_GRAVAMEN[tipo];
+}
+
 // ─── Componente de impresión (desktop) ────────────────────────────────────────
 export function PrintFactura({
   factura,
@@ -122,8 +150,23 @@ export function PrintFactura({
   branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
-  const totales = calcularTotales(lineas);
-  const businessName = getBusinessName(dfact, branding);
+  const rates = getInvoiceFiscalRates(factura, dfact);
+  const totales = calcularTotales(lineas, rates);
+  const fiscalSnapshot = factura?.fiscal_snapshot ?? {};
+  const issuer = fiscalSnapshot.emisor ?? {};
+  const businessName =
+    issuer.nombre_comercial ??
+    factura?.emisor_nombre_comercial ??
+    getBusinessName(dfact, branding);
+  const cai = fiscalSnapshot.cai ?? factura?.cai ?? dfact?.cai;
+  const authorizedRangeStart =
+    fiscalSnapshot.rango_inicio ?? factura?.rango_inicio ?? dfact?.rango_inicio;
+  const authorizedRangeEnd =
+    fiscalSnapshot.rango_fin ?? factura?.rango_fin ?? dfact?.rango_fin;
+  const validityDate =
+    fiscalSnapshot.fecha_limite ?? factura?.fecha_limite ?? dfact?.fecha_limite;
+  const legalText =
+    fiscalSnapshot.texto_legal ?? factura?.texto_legal ?? dfact?.texto_legal;
 
   return (
     <div
@@ -187,17 +230,26 @@ export function PrintFactura({
           </p>
           <p style={{ marginTop: "8px" }}>
             Fecha Emisión:{" "}
-            {factura.fecha_emision || new Date().toLocaleDateString("es-HN")}
+            {factura.fecha_hora_emision
+              ? new Date(factura.fecha_hora_emision).toLocaleString("es-HN")
+              : factura.fecha_emision || new Date().toLocaleDateString("es-HN")}
           </p>
           <p>No. Documento: {factura.numero || factura.numero_factura}</p>
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
           <p style={{ fontSize: "22px", fontWeight: "bold" }}>FACTURA</p>
-          <p style={{ fontWeight: "bold" }}>{businessName}</p>
-          <p style={{ fontSize: "11px" }}>{dfact?.direccion || ""}</p>
-          <p>RTN: {dfact?.rtn || ""}</p>
-          <p>Teléfono: {dfact?.telefono || ""}</p>
-          <p>Email: {dfact?.email || ""}</p>
+          <p style={{ fontWeight: "bold" }}>
+            {issuer.nombre ?? factura?.emisor_nombre ?? businessName}
+          </p>
+          <p style={{ fontSize: "11px" }}>
+            {issuer.direccion ?? factura?.emisor_direccion ?? dfact?.direccion ?? ""}
+          </p>
+          <p>RTN: {issuer.rtn ?? factura?.emisor_rtn ?? dfact?.rtn ?? ""}</p>
+          <p>
+            Teléfono:{" "}
+            {issuer.telefono ?? factura?.emisor_telefono ?? dfact?.telefono ?? ""}
+          </p>
+          <p>Email: {issuer.email ?? factura?.emisor_email ?? dfact?.email ?? ""}</p>
         </div>
       </div>
 
@@ -223,7 +275,7 @@ export function PrintFactura({
         </thead>
         <tbody>
           {lineas.map((l) => {
-            const { sub } = calcularLinea(l);
+            const { sub } = calcularLinea(l, rates);
             return (
               <tr key={l.id} style={{ borderBottom: "1px solid #ddd" }}>
                 <td
@@ -245,7 +297,7 @@ export function PrintFactura({
                   {l.descuento.toFixed(2)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
-                  {LABEL_GRAVAMEN[l.tipoGravamen]}
+                  {getLabelGravamen(l.tipoGravamen, rates)}
                 </td>
                 <td style={{ textAlign: "right", fontSize: "11px" }}>
                   {sub.toFixed(2)}
@@ -272,10 +324,10 @@ export function PrintFactura({
                 ["Valores Exentos", totales.exentos],
                 ["Valores Exonerados", totales.exonerados],
                 ["Valores Alícuota Tasa Cero", totales.tasaCero],
-                ["Monto Gravable ISV 15%", totales.grav15],
-                ["ISV 15%", totales.isv15],
-                ["Monto Gravable ISV 18%", totales.grav18],
-                ["ISV 18%", totales.isv18],
+                [`Monto Gravable ISV ${rates.tasa_isv_15 ?? 15}%`, totales.grav15],
+                [`ISV ${rates.tasa_isv_15 ?? 15}%`, totales.isv15],
+                [`Monto Gravable ISV ${rates.tasa_isv_18 ?? 18}%`, totales.grav18],
+                [`ISV ${rates.tasa_isv_18 ?? 18}%`, totales.isv18],
               ] as [string, number][]
             ).map(([lbl, val]) => (
               <tr key={lbl}>
@@ -331,12 +383,13 @@ export function PrintFactura({
           color: "#555",
         }}
       >
-        <p>CAI: {dfact?.cai || "—"}</p>
+        <p>CAI: {cai || "—"}</p>
         <p>
-          Rango Autorizado: {dfact?.rango_inicio || "—"} al{" "}
-          {dfact?.rango_fin || "—"}
+          Rango Autorizado: {authorizedRangeStart || "—"} al{" "}
+          {authorizedRangeEnd || "—"}
         </p>
-        <p>Fecha Límite de Emisión: {dfact?.fecha_limite || "—"}</p>
+        <p>Fecha Límite de Emisión: {validityDate || "—"}</p>
+        {legalText && <p>{legalText}</p>}
       </div>
     </div>
   );
@@ -350,16 +403,17 @@ export function buildFacturaHtml(
   logoSrc: string,
   branding?: PrintBranding | null,
 ): string {
-  const totales = calcularTotales(lineas);
+  const rates = getInvoiceFiscalRates(factura, dfact);
+  const totales = calcularTotales(lineas, rates);
   const filas = lineas
     .map((l) => {
-      const { sub } = calcularLinea(l);
+      const { sub } = calcularLinea(l, rates);
       return `<tr style="border-bottom:1px solid #ddd">
         <td style="padding:4px 6px 4px 0;font-size:11px;word-break:break-word">${l.descripcion}</td>
         <td style="text-align:right;font-size:11px">${l.cantidad}</td>
         <td style="text-align:right;font-size:11px">${l.precioUnitario.toFixed(2)}</td>
         <td style="text-align:right;font-size:11px">${l.descuento.toFixed(2)}</td>
-        <td style="text-align:right;font-size:11px">${LABEL_GRAVAMEN[l.tipoGravamen]}</td>
+        <td style="text-align:right;font-size:11px">${getLabelGravamen(l.tipoGravamen, rates)}</td>
         <td style="text-align:right;font-size:11px">${sub.toFixed(2)}</td>
       </tr>`;
     })
@@ -371,10 +425,10 @@ export function buildFacturaHtml(
       ["Valores Exentos", totales.exentos],
       ["Valores Exonerados", totales.exonerados],
       ["Valores Alícuota Tasa Cero", totales.tasaCero],
-      ["Monto Gravable ISV 15%", totales.grav15],
-      ["ISV 15%", totales.isv15],
-      ["Monto Gravable ISV 18%", totales.grav18],
-      ["ISV 18%", totales.isv18],
+      [`Monto Gravable ISV ${rates.tasa_isv_15 ?? 15}%`, totales.grav15],
+      [`ISV ${rates.tasa_isv_15 ?? 15}%`, totales.isv15],
+      [`Monto Gravable ISV ${rates.tasa_isv_18 ?? 18}%`, totales.grav18],
+      [`ISV ${rates.tasa_isv_18 ?? 18}%`, totales.isv18],
     ] as [string, number][]
   )
     .map(
@@ -388,13 +442,28 @@ export function buildFacturaHtml(
   const clienteNombre = factura.clienteNombre || factura.cliente_nombre;
   const clienteDireccion =
     factura.clienteDireccion || factura.cliente_direccion || "—";
-  const fechaEmision =
-    factura.fecha_emision || new Date().toLocaleDateString("es-HN");
+  const fechaEmision = factura.fecha_hora_emision
+    ? new Date(factura.fecha_hora_emision).toLocaleString("es-HN")
+    : factura.fecha_emision || new Date().toLocaleDateString("es-HN");
   const noOrdenExenta = factura.noOrdenExenta || factura.no_orden_exenta || "—";
   const noConstanciaExonerado =
     factura.noConstanciaExonerado || factura.no_constancia_exonerado || "—";
   const noRegistroSag = factura.noRegistroSag || factura.no_registro_sag || "—";
-  const businessName = getBusinessName(dfact, branding);
+  const fiscalSnapshot = factura?.fiscal_snapshot ?? {};
+  const issuer = fiscalSnapshot.emisor ?? {};
+  const businessName =
+    issuer.nombre_comercial ??
+    factura?.emisor_nombre_comercial ??
+    getBusinessName(dfact, branding);
+  const cai = fiscalSnapshot.cai ?? factura?.cai ?? dfact?.cai;
+  const authorizedRangeStart =
+    fiscalSnapshot.rango_inicio ?? factura?.rango_inicio ?? dfact?.rango_inicio;
+  const authorizedRangeEnd =
+    fiscalSnapshot.rango_fin ?? factura?.rango_fin ?? dfact?.rango_fin;
+  const validityDate =
+    fiscalSnapshot.fecha_limite ?? factura?.fecha_limite ?? dfact?.fecha_limite;
+  const legalText =
+    fiscalSnapshot.texto_legal ?? factura?.texto_legal ?? dfact?.texto_legal;
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -428,11 +497,11 @@ export function buildFacturaHtml(
     </div>
     <div style="text-align:right;max-width:48%">
       <p style="font-size:20px;font-weight:bold">FACTURA</p>
-      <p style="font-weight:bold">${businessName}</p>
-      <p style="font-size:11px">${dfact?.direccion || ""}</p>
-      <p>RTN: ${dfact?.rtn || ""}</p>
-      <p>Teléfono: ${dfact?.telefono || ""}</p>
-      <p>Email: ${dfact?.email || ""}</p>
+      <p style="font-weight:bold">${issuer.nombre ?? factura?.emisor_nombre ?? businessName}</p>
+      <p style="font-size:11px">${issuer.direccion ?? factura?.emisor_direccion ?? dfact?.direccion ?? ""}</p>
+      <p>RTN: ${issuer.rtn ?? factura?.emisor_rtn ?? dfact?.rtn ?? ""}</p>
+      <p>Teléfono: ${issuer.telefono ?? factura?.emisor_telefono ?? dfact?.telefono ?? ""}</p>
+      <p>Email: ${issuer.email ?? factura?.emisor_email ?? dfact?.email ?? ""}</p>
     </div>
   </div>
   <hr />
@@ -467,9 +536,10 @@ export function buildFacturaHtml(
   </div>
   <div style="flex:1"></div>
   <div style="border-top:1px solid #ccc;padding-top:8px;margin-top:14px;font-size:10px;color:#555">
-    <p>CAI: ${dfact?.cai || "—"}</p>
-    <p>Rango Autorizado: ${dfact?.rango_inicio || "—"} al ${dfact?.rango_fin || "—"}</p>
-    <p>Fecha Límite de Emisión: ${dfact?.fecha_limite || "—"}</p>
+    <p>CAI: ${cai || "—"}</p>
+    <p>Rango Autorizado: ${authorizedRangeStart || "—"} al ${authorizedRangeEnd || "—"}</p>
+    <p>Fecha Límite de Emisión: ${validityDate || "—"}</p>
+    ${legalText ? `<p>${legalText}</p>` : ""}
   </div>
 </div>
 <script>window.onload=function(){window.print();}</script>
