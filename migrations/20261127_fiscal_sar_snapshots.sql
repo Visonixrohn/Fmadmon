@@ -265,7 +265,6 @@ begin
       else raise exception 'Tipo de gravamen no válido: %.', v_linea->>'tipo_gravamen';
     end case;
     v_line_isv := round(v_line_subtotal * v_line_rate / 100, 2);
-    v_line_total := v_line_subtotal + v_line_isv;
     v_subtotal := v_subtotal + v_line_subtotal;
     v_discount_total := v_discount_total + v_discount;
 
