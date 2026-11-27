@@ -3178,7 +3178,7 @@ begin
       v_line_commission := round(v_quantity * v_inventory.commission_value, 2);
     else
       v_line_commission := greatest(0, round(v_quantity * (v_inventory.public_price - v_inventory.commission_value), 2));
-    end;
+    end if;
     v_line_net := greatest(0, v_line_gross - v_line_commission);
     insert into public.consignment_sale_items(sale_id, recipe_id, recipe_name, quantity, public_price, discount,
       commission_value, commission_model, line_gross, line_commission, line_net)
@@ -3324,7 +3324,7 @@ begin
       select id from public.batches where recipe_id = p_recipe_id
       order by batch_date desc, created_at desc limit 1
     );
-  end;
+  end if;
   insert into public.consignment_movements(owner_id, establishment_id, consignment_id, recipe_id,
     movement_type, quantity, origin_location, destination_location, document_type, document_id, created_by)
   values (v_owner, v_consignment.establishment_id, p_consignment_id, p_recipe_id,
