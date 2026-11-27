@@ -310,20 +310,44 @@ const emptyReminder = (): ReminderForm => ({ customer_name: "", customer_phone: 
 export function CollectionRemindersPage() {
   const { toast } = useToast();
   const [reminders, setReminders] = useState<any[]>([]);
+  const [pendingSales, setPendingSales] = useState<any[]>([]);
+  const [paymentMethodsBySale, setPaymentMethodsBySale] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("pending");
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ReminderForm>(emptyReminder());
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
+  const [workingSale, setWorkingSale] = useState<string | null>(null);
 
   const load = async () => {
     setLoading(true);
-    const { data, error } = await supabase.from("collection_reminders").select("*").order("due_date", { ascending: true });
-    if (error) toast({ title: "No se pudieron cargar los recordatorios", description: error.message, variant: "destructive" });
-    else setReminders(data || []);
+    const [remindersResult, salesResult] = await Promise.all([
+      supabase.from("collection_reminders").select("*").order("due_date", { ascending: true }),
+      supabase.from("sales").select("id,invoice_number,invoice_date,customer_name,customer_phone,payment_method,total,sale_items(id,recipe_name,quantity)").eq("status", "issued").eq("payment_status", "pending").order("invoice_date", { ascending: false }),
+    ]);
+    const error = remindersResult.error || salesResult.error;
+    if (error) toast({ title: "No se pudieron cargar los cobros pendientes", description: error.message, variant: "destructive" });
+    else {
+      setReminders(remindersResult.data || []);
+      setPendingSales(salesResult.data || []);
+    }
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
+
+  const markSalePaid = async (sale: any) => {
+    setWorkingSale(sale.id);
+    const { error } = await supabase.rpc("mark_sale_paid", {
+      p_sale_id: sale.id,
+      p_payment_method: paymentMethodsBySale[sale.id] || sale.payment_method || "cash",
+    });
+    setWorkingSale(null);
+    if (error) toast({ title: "No se pudo registrar el cobro", description: error.message, variant: "destructive" });
+    else {
+      toast({ title: `Cobro de ${sale.invoice_number} registrado` });
+      await load();
+    }
+  };
 
   const save = async () => {
     if (!form.customer_name.trim() || !form.concept.trim() || Number(form.amount) <= 0 || !form.due_date) {
@@ -355,16 +379,49 @@ export function CollectionRemindersPage() {
     else await load();
   };
   const visible = reminders.filter((reminder) => filter === "all" || reminder.status === filter);
+  const pendingTotal = pendingSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
 
   return (
     <div className="space-y-6 p-4 md:p-6">
-      <div className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-bold">Cobros pendientes</h1><p className="mt-1 text-sm text-muted-foreground">Recordatorios manuales independientes de ventas y facturación.</p></div><Button onClick={() => { setForm(emptyReminder()); setOpen(true); }}>Nuevo recordatorio</Button></div>
+      <div className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-bold">Cobros pendientes</h1><p className="mt-1 text-sm text-muted-foreground">Cuentas pendientes de facturas emitidas y recordatorios manuales.</p></div><Button onClick={() => { setForm(emptyReminder()); setOpen(true); }}>Nuevo recordatorio</Button></div>
       <Card><CardContent className="flex flex-wrap items-end gap-4 pt-6">
         <label className="min-w-44 space-y-1.5 text-sm">Estado
           <Select value={filter} onValueChange={setFilter}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pendientes</SelectItem><SelectItem value="done">Completados</SelectItem><SelectItem value="all">Todos</SelectItem></SelectContent></Select>
         </label>
         <Button variant="outline" onClick={load} disabled={loading}>Actualizar</Button>
       </CardContent></Card>
+      <Card>
+        <CardHeader><CardTitle>Cobros de facturas · Total pendiente: {currency(pendingTotal)}</CardTitle></CardHeader>
+        <CardContent className="space-y-3">
+          {loading ? <p className="text-sm text-muted-foreground">Cargando cobros...</p> : pendingSales.length === 0 ? <p className="py-4 text-center text-sm text-muted-foreground">No hay facturas pendientes de cobro.</p> : pendingSales.map((sale) => (
+            <div key={sale.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
+              <div>
+                <p className="font-medium">{sale.invoice_number} · {sale.customer_name}</p>
+                <p className="text-sm text-muted-foreground">{sale.invoice_date} · {sale.customer_phone || "Sin teléfono"}</p>
+                <p className="text-xs text-muted-foreground">{(sale.sale_items || []).map((item: any) => `${item.recipe_name} × ${item.quantity}`).join(" · ") || "Sin productos"}</p>
+              </div>
+              <div className="flex flex-wrap items-center gap-2">
+                <strong>{currency(sale.total)}</strong>
+                <Select
+                  value={paymentMethodsBySale[sale.id] || sale.payment_method || "cash"}
+                  onValueChange={(value) => setPaymentMethodsBySale((current) => ({ ...current, [sale.id]: value }))}
+                >
+                  <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="cash">Efectivo</SelectItem>
+                    <SelectItem value="transfer">Transferencia</SelectItem>
+                    <SelectItem value="card">Tarjeta</SelectItem>
+                    <SelectItem value="other">Otro</SelectItem>
+                  </SelectContent>
+                </Select>
+                <Button size="sm" disabled={workingSale === sale.id} onClick={() => markSalePaid(sale)}>
+                  {workingSale === sale.id ? "Registrando..." : "Marcar cobrado"}
+                </Button>
+              </div>
+            </div>
+          ))}
+        </CardContent>
+      </Card>
       <Card><CardHeader><CardTitle>Recordatorios ({visible.length})</CardTitle></CardHeader><CardContent className="space-y-3">
         {loading ? <p className="text-sm text-muted-foreground">Cargando recordatorios...</p> : visible.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay recordatorios para este estado.</p> : visible.map((reminder) => (
           <div key={reminder.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">

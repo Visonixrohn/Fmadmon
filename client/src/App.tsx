@@ -23,6 +23,7 @@ import {
 import { InventoryTakesPage, SoapStockPage } from "@/pages/inventory-pages";
 import { CollectionRemindersPage, CustomOrdersPage, ReservationsPage } from "@/pages/commercial-pages";
 import { ExpensesPage, LoansPage, PurchasesPage } from "@/pages/finance-operations-pages";
+import Cotizar from "@/pages/cotizar";
 import NotFound from "@/pages/not-found";
 
 const Fields = {
@@ -86,6 +87,7 @@ function Router() {
       <Route path="/ventas/facturacion">
         {() => <SalesPage />}
       </Route>
+      <Route path="/cotizar" component={Cotizar} />
       <Route path="/ventas/cobros">
         {() => <CollectionRemindersPage />}
       </Route>
@@ -138,6 +140,7 @@ const searchRoutes = [
   ["Recetas guardadas", "/produccion/recetas"],
   ["Producción", "/produccion/lotes"],
   ["Facturación", "/ventas/facturacion"],
+  ["Crear cotización", "/cotizar"],
   ["Cobros pendientes", "/ventas/cobros"],
   ["Compras", "/ventas/compras"],
   ["Gastos", "/ventas/gastos"],

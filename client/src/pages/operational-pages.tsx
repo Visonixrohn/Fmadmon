@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import type { ReactNode } from "react";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
@@ -6,12 +6,13 @@ import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
-import {
-  Dialog, DialogContent, DialogHeader, DialogTitle,
-} from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { Eye, FilePlus2, Printer } from "lucide-react";
+import { useReactToPrint } from "react-to-print";
+import { Link } from "wouter";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -724,10 +725,55 @@ export function ProductionPage() {
 
 type CartLine = { recipe_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
 
+function InternalReceipt({ sale }: { sale: any }) {
+  return (
+    <div className="mx-auto w-full max-w-3xl bg-white p-8 text-black">
+      <style>{`@media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`}</style>
+      <header className="mb-6 border-b pb-4 text-center">
+        <h2 className="text-xl font-bold">FRAGANCIA Y MIEL</h2>
+        <p className="text-sm">Comprobante interno de venta</p>
+      </header>
+      <div className="mb-6 grid grid-cols-2 gap-3 text-sm">
+        <p><strong>Comprobante:</strong> {sale.invoice_number}</p>
+        <p><strong>Fecha:</strong> {sale.invoice_date}</p>
+        <p><strong>Cliente:</strong> {sale.customer_name}</p>
+        <p><strong>Teléfono:</strong> {sale.customer_phone || "—"}</p>
+      </div>
+      <table className="w-full border-collapse text-sm">
+        <thead>
+          <tr className="border-b-2 border-black text-left">
+            <th className="py-2">Producto</th>
+            <th className="py-2 text-right">Cantidad</th>
+            <th className="py-2 text-right">Precio unitario</th>
+            <th className="py-2 text-right">Total</th>
+          </tr>
+        </thead>
+        <tbody>
+          {(sale.sale_items || []).map((item: any) => (
+            <tr key={item.id} className="border-b">
+              <td className="py-2">{item.recipe_name}</td>
+              <td className="py-2 text-right">{item.quantity}</td>
+              <td className="py-2 text-right">{currency(item.unit_price)}</td>
+              <td className="py-2 text-right">{currency(item.line_total)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="mt-6 text-right text-lg font-bold">Total: {currency(sale.total)}</p>
+      <p className="mt-8 border-t pt-3 text-center text-xs text-gray-600">
+        Este comprobante es de uso interno y no constituye una factura fiscal.
+      </p>
+    </div>
+  );
+}
+
 export function SalesPage() {
   const { toast } = useToast();
+  const receiptRef = useRef<HTMLDivElement>(null);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [sales, setSales] = useState<any[]>([]);
+  const [selectedSale, setSelectedSale] = useState<any>(null);
+  const [saleDetailOpen, setSaleDetailOpen] = useState(false);
   const [customer, setCustomer] = useState("");
   const [phone, setPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
@@ -739,6 +785,11 @@ export function SalesPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
+
+  const printReceipt = useReactToPrint({
+    contentRef: receiptRef,
+    documentTitle: selectedSale?.invoice_number || "Comprobante interno",
+  });
 
   const load = async () => {
     setLoading(true);
@@ -816,7 +867,10 @@ export function SalesPage() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <PageTitle title="Facturación" description="Selecciona recetas, guarda borradores y emite comprobantes internos descontando stock al emitir.">
-        <Button onClick={() => setNewInvoiceOpen(true)}>Nueva factura</Button>
+        <div className="flex flex-wrap gap-2">
+          <Button variant="outline" asChild><Link href="/cotizar"><FilePlus2 className="mr-2 h-4 w-4" />Crear cotización</Link></Button>
+          <Button onClick={() => setNewInvoiceOpen(true)}>Nueva factura</Button>
+        </div>
       </PageTitle>
       <Dialog open={newInvoiceOpen} onOpenChange={setNewInvoiceOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
@@ -864,11 +918,29 @@ export function SalesPage() {
                 <p className="font-medium">{sale.invoice_number || "Borrador"} · {sale.customer_name}</p>
                 <p className="text-xs text-muted-foreground">{(sale.sale_items || []).map((item: any) => `${item.recipe_name} × ${item.quantity}`).join(" · ") || "Sin productos"} · {sale.payment_status === "paid" ? "Pagado" : sale.payment_status === "lost" ? "Incobrable" : "Pendiente"}</p>
               </div>
-              <div className="flex items-center gap-3"><span className="font-semibold">{currency(sale.total)}</span>{sale.status === "draft" && <Button size="sm" onClick={() => issueDraft(sale.id)}>Emitir</Button>}</div>
+            <div className="flex items-center gap-2">
+              <span className="font-semibold">{currency(sale.total)}</span>
+              {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => { setSelectedSale(sale); setSaleDetailOpen(true); }}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
+              {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => { setSelectedSale(sale); setSaleDetailOpen(true); }}><Printer className="mr-2 h-4 w-4" />Imprimir factura</Button>}
+              {sale.status === "draft" && <Button size="sm" onClick={() => issueDraft(sale.id)}>Emitir</Button>}
+            </div>
             </div>
           ))}
         </CardContent>
       </Card>
+      <Dialog open={saleDetailOpen} onOpenChange={setSaleDetailOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>Detalle del comprobante {selectedSale?.invoice_number}</DialogTitle></DialogHeader>
+          {selectedSale && (
+            <>
+            <div ref={receiptRef}><InternalReceipt sale={selectedSale} /></div>
+            <div className="flex justify-end">
+              <Button onClick={() => printReceipt()}><Printer className="mr-2 h-4 w-4" />Reimprimir factura</Button>
+            </div>
+            </>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
