@@ -56,6 +56,10 @@ import {
 import {
   lempiras,
   calcularLinea,
+  fetchLogoBase64,
+  fetchPrintBranding,
+  getBusinessLogoUrl,
+  getBusinessName,
   type LineaItem,
   type TipoGravamen,
 } from "@/lib/factura-print";
@@ -140,6 +144,11 @@ export default function CotizacionesEmitidas() {
     },
   });
 
+  const { data: branding } = useQuery({
+    queryKey: ["print_business_branding"],
+    queryFn: fetchPrintBranding,
+  });
+
   // ── Filtrado
   const q = search.toLowerCase().trim();
   const filtradas = cotizaciones.filter((c: any) => {
@@ -196,25 +205,20 @@ export default function CotizacionesEmitidas() {
       })
       .join("");
 
-    const logoRes = await fetch("/vsr.png");
-    const logoBlob = await logoRes.blob();
-    const logoSrc = await new Promise<string>((res) => {
-      const r = new FileReader();
-      r.onloadend = () => res(r.result as string);
-      r.readAsDataURL(logoBlob);
-    });
+    const logoSrc = await fetchLogoBase64(getBusinessLogoUrl(branding));
+    const businessName = getBusinessName(dfact, branding);
 
     const total = parseFloat(selected.total ?? "0");
 
     const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><title>cotizacion de cliente: ${selected.cliente_nombre}, cotizacion numero: ${selected.numero_cotizacion}</title>
 <style>@page{size:letter portrait;margin:10mm 12mm;}body{font-family:Arial,sans-serif;font-size:12px;color:#000;padding:20px;}table{border-collapse:collapse;width:100%}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}</style>
 </head><body>
-<div style="text-align:center;margin-bottom:16px"><img src="${logoSrc}" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto"/><p style="font-weight:bold;font-size:14px;margin-top:4px;text-transform:uppercase">ESTUDIO DIGITAL VISONIXRO</p></div>
+<div style="text-align:center;margin-bottom:16px"><img src="${logoSrc}" alt="${businessName}" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto"/><p style="font-weight:bold;font-size:14px;margin-top:4px;text-transform:uppercase">${businessName}</p></div>
 <div style="display:flex;justify-content:space-between;margin-bottom:16px">
 <div><p><strong>Cliente:</strong> ${selected.cliente_nombre}</p>${selected.cliente_rtn ? `<p><strong>RTN:</strong> ${selected.cliente_rtn}</p>` : ""}
 <p><strong>No.:</strong> ${selected.numero_cotizacion}</p>
 <p><strong>Fecha:</strong> ${selected.fecha_emision}</p>${selected.fecha_validez ? `<p><strong>Válida hasta:</strong> ${selected.fecha_validez}</p>` : ""}</div>
-<div style="text-align:right"><p style="font-size:22px;font-weight:bold;color:#1a56db">COTIZACIÓN</p></div>
+<div style="text-align:right"><p style="font-size:22px;font-weight:bold;color:#1a56db">COTIZACIÓN</p><p style="font-weight:bold">${businessName}</p></div>
 </div><hr/>
 <table style="margin-top:12px"><thead><tr style="border-bottom:2px solid #000"><th style="text-align:left;padding-bottom:4px">Descripción</th><th style="text-align:right;width:7%">Cant.</th><th style="text-align:right;width:14%">P.U.</th><th style="text-align:right;width:14%">Total</th></tr></thead><tbody>${filas}</tbody></table>
 <div style="display:flex;justify-content:flex-end;margin-top:16px"><div style="border-top:2px solid #000;padding-top:8px;font-weight:bold;font-size:14px">Total: L ${total.toFixed(2)}</div></div>
@@ -483,6 +487,7 @@ ${selected.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="f
                   <PrintCotizacion
                     cotizacion={selected}
                     dfact={dfact}
+                    branding={branding}
                     lineas={printLineas}
                   />
                 )}

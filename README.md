@@ -10,4 +10,4 @@ Panel administrativo para inventario, producción, facturación, compras y catá
 
 El esquema y las funciones de Supabase están documentados en [`esquemabase.sql`](./esquemabase.sql). No publiques archivos `.env` ni claves privadas.
 
-Si la aplicación muestra que no encuentra `siguiente_numero_cotizacion`, ejecuta [`20261127_fix_siguiente_numero_cotizacion.sql`](./migrations/20261127_fix_siguiente_numero_cotizacion.sql) en Supabase > SQL Editor para instalar la función y actualizar la caché del esquema.
+Si faltan objetos de cotizaciones en Supabase, ejecuta las migraciones de [`migrations/`](./migrations) en Supabase > SQL Editor y en orden cronológico. Estas crean la función de numeración, las tablas de cotizaciones y actualizan la caché del esquema.

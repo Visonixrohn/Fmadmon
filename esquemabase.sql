@@ -287,6 +287,52 @@ as $$
     lpad(nextval('public.cotizacion_numero_seq'::regclass)::text, 6, '0');
 $$;
 
+create table if not exists public.cotizaciones (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  numero_cotizacion text not null unique,
+  fecha_emision date not null default current_date,
+  fecha_validez date,
+  cliente_nombre text not null,
+  cliente_rtn text,
+  cliente_direccion text,
+  cliente_email text,
+  cliente_telefono text,
+  subtotal numeric(14, 2) not null default 0,
+  descuento_total numeric(14, 2) not null default 0,
+  valores_exentos numeric(14, 2) not null default 0,
+  valores_exonerados numeric(14, 2) not null default 0,
+  valores_tasa_cero numeric(14, 2) not null default 0,
+  monto_gravable_15 numeric(14, 2) not null default 0,
+  isv_15 numeric(14, 2) not null default 0,
+  monto_gravable_18 numeric(14, 2) not null default 0,
+  isv_18 numeric(14, 2) not null default 0,
+  total numeric(14, 2) not null default 0,
+  notas text,
+  condiciones text,
+  estado text not null default 'borrador'
+    check (estado in ('borrador', 'enviada', 'aceptada', 'rechazada', 'vencida', 'cancelada')),
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
+create table if not exists public.detalle_cotizaciones (
+  id uuid primary key default gen_random_uuid(),
+  cotizacion_id uuid not null references public.cotizaciones(id) on delete cascade,
+  linea integer not null,
+  descripcion text not null,
+  cantidad numeric(14, 3) not null,
+  precio_unitario numeric(14, 2) not null,
+  descuento numeric(14, 2) not null default 0,
+  tipo_gravamen text not null
+    check (tipo_gravamen in ('gravado_15', 'gravado_18', 'exento', 'exonerado', 'tasa_cero')),
+  subtotal_linea numeric(14, 2) not null,
+  isv_linea numeric(14, 2) not null,
+  total_linea numeric(14, 2) not null,
+  created_at timestamptz not null default now(),
+  unique (cotizacion_id, linea)
+);
+
 create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
@@ -633,6 +679,8 @@ create index if not exists recipe_utensils_recipe_idx on public.recipe_utensils(
 create index if not exists sales_created_at_idx on public.sales(created_at desc);
 create index if not exists sale_items_sale_idx on public.sale_items(sale_id);
 create index if not exists sale_items_recipe_idx on public.sale_items(recipe_id);
+create index if not exists cotizaciones_created_at_idx on public.cotizaciones(created_at desc);
+create index if not exists detalle_cotizaciones_cotizacion_idx on public.detalle_cotizaciones(cotizacion_id, linea);
 create index if not exists purchases_date_idx on public.purchases(purchase_date desc);
 create index if not exists purchase_items_purchase_idx on public.purchase_items(purchase_id);
 create index if not exists expenses_date_idx on public.expenses(expense_date desc);
@@ -658,6 +706,8 @@ alter table public.recipe_items enable row level security;
 alter table public.recipe_indirects enable row level security;
 alter table public.recipe_utensils enable row level security;
 alter table public.batches enable row level security;
+alter table public.cotizaciones enable row level security;
+alter table public.detalle_cotizaciones enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
 alter table public.purchases enable row level security;
@@ -725,6 +775,14 @@ create policy "Authenticated users manage shared batches" on public.batches
 
 drop policy if exists "Authenticated users manage shared sales" on public.sales;
 create policy "Authenticated users manage shared sales" on public.sales
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated users manage shared cotizaciones" on public.cotizaciones;
+create policy "Authenticated users manage shared cotizaciones" on public.cotizaciones
+  for all to authenticated using (true) with check (true);
+
+drop policy if exists "Authenticated users manage shared detalle cotizaciones" on public.detalle_cotizaciones;
+create policy "Authenticated users manage shared detalle cotizaciones" on public.detalle_cotizaciones
   for all to authenticated using (true) with check (true);
 
 drop policy if exists "Authenticated users manage shared sale items" on public.sale_items;
@@ -809,7 +867,7 @@ begin
 end;
 $$;
 
-grant select, insert, update, delete on public.materials, public.indirects, public.utensils, public.inventory_takes, public.inventory_take_items, public.recipes, public.recipe_items, public.recipe_indirects, public.recipe_utensils, public.batches, public.sales, public.sale_items, public.purchases, public.purchase_items, public.expenses, public.additional_incomes, public.collection_reminders, public.finance_settings, public.web_settings, public.web_products, public.web_product_batches, public.manual_reservations, public.business_loans, public.business_loan_repayments to authenticated;
+grant select, insert, update, delete on public.materials, public.indirects, public.utensils, public.inventory_takes, public.inventory_take_items, public.recipes, public.recipe_items, public.recipe_indirects, public.recipe_utensils, public.batches, public.cotizaciones, public.detalle_cotizaciones, public.sales, public.sale_items, public.purchases, public.purchase_items, public.expenses, public.additional_incomes, public.collection_reminders, public.finance_settings, public.web_settings, public.web_products, public.web_product_batches, public.manual_reservations, public.business_loans, public.business_loan_repayments to authenticated;
 grant select on public.web_orders, public.web_order_items to authenticated;
 grant select, insert, update, delete on public.custom_orders to authenticated;
 grant select, insert, update, delete on public.promotion_events to authenticated;

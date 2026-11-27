@@ -60,6 +60,11 @@ import {
   calcularTotales,
   lempiras,
   LABEL_GRAVAMEN,
+  fetchLogoBase64,
+  fetchPrintBranding,
+  getBusinessLogoUrl,
+  getBusinessName,
+  type PrintBranding,
   type LineaItem,
   type TipoGravamen,
 } from "@/lib/factura-print";
@@ -73,13 +78,16 @@ function uid() {
 export function PrintCotizacion({
   cotizacion,
   dfact,
+  branding,
   lineas,
 }: {
   cotizacion: any;
   dfact: any;
+  branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
   const totales = calcularTotales(lineas);
+  const businessName = getBusinessName(dfact, branding);
 
   return (
     <div
@@ -102,8 +110,8 @@ export function PrintCotizacion({
       {/* Logo y nombre */}
       <div style={{ textAlign: "center", marginBottom: "20px" }}>
         <img
-          src="/vsr.png"
-          alt="Visonixro"
+          src={getBusinessLogoUrl(branding)}
+          alt={businessName}
           style={{
             width: "90px",
             height: "90px",
@@ -121,7 +129,7 @@ export function PrintCotizacion({
             textTransform: "uppercase",
           }}
         >
-          ESTUDIO DIGITAL VISONIXRO
+          {businessName}
         </p>
       </div>
 
@@ -173,7 +181,7 @@ export function PrintCotizacion({
             COTIZACIÓN
           </p>
           <p style={{ fontWeight: "bold" }}>
-            {dfact?.nombre || "ESTUDIO DIGITAL VISONIXRO"}
+            {businessName}
           </p>
           {dfact?.direccion && (
             <p style={{ fontSize: "11px" }}>{dfact.direccion}</p>
@@ -360,6 +368,11 @@ export default function Cotizar() {
       if (error) throw error;
       return Array.isArray(data) && data.length > 0 ? data[0] : null;
     },
+  });
+
+  const { data: branding } = useQuery({
+    queryKey: ["print_business_branding"],
+    queryFn: fetchPrintBranding,
   });
 
   // ── Catálogo web de productos
@@ -628,22 +641,17 @@ export default function Cotizar() {
       )
       .join("");
 
-    const logoRes = await fetch("/vsr.png");
-    const logoBlob = await logoRes.blob();
-    const logoSrc = await new Promise<string>((res) => {
-      const r = new FileReader();
-      r.onloadend = () => res(r.result as string);
-      r.readAsDataURL(logoBlob);
-    });
+    const logoSrc = await fetchLogoBase64(getBusinessLogoUrl(branding));
+    const businessName = getBusinessName(dfact, branding);
 
     const html = `<!DOCTYPE html><html lang="es"><head><meta charset="utf-8"/><meta name="viewport" content="width=device-width,initial-scale=1"/>
 <title>cotizacion de cliente: ${printData.clienteNombre}, cotizacion numero: ${printData.numero}</title>
 <style>@page{size:letter portrait;margin:10mm 12mm;}*{box-sizing:border-box;}body{font-family:Arial,sans-serif;font-size:12px;color:#000;margin:0;padding:24px;}table{border-collapse:collapse;width:100%}@media print{body{-webkit-print-color-adjust:exact;print-color-adjust:exact;}}</style>
 </head><body>
-<div style="text-align:center;margin-bottom:16px"><img src="${logoSrc}" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto"/><p style="font-weight:bold;font-size:14px;margin-top:4px;text-transform:uppercase;letter-spacing:1px">ESTUDIO DIGITAL VISONIXRO</p></div>
+<div style="text-align:center;margin-bottom:16px"><img src="${logoSrc}" alt="${businessName}" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto"/><p style="font-weight:bold;font-size:14px;margin-top:4px;text-transform:uppercase;letter-spacing:1px">${businessName}</p></div>
 <div style="display:flex;justify-content:space-between;margin-bottom:20px">
 <div style="max-width:48%"><p style="font-weight:bold;font-size:11px">CLIENTE</p><p>Nombre: ${printData.clienteNombre}</p>${printData.clienteRtn ? `<p>RTN: ${printData.clienteRtn}</p>` : ""}${printData.clienteDireccion ? `<p>Dir: ${printData.clienteDireccion}</p>` : ""}<p style="margin-top:6px">Fecha: ${new Date().toLocaleDateString("es-HN")}</p><p>No. Cotización: ${printData.numero}</p>${printData.fechaValidez ? `<p>Válida hasta: ${new Date(printData.fechaValidez + "T12:00:00").toLocaleDateString("es-HN")}</p>` : ""}</div>
-<div style="text-align:right;max-width:48%"><p style="font-size:22px;font-weight:bold;color:#1a56db">COTIZACIÓN</p>${dfact?.nombre ? `<p style="font-weight:bold">${dfact.nombre}</p>` : ""}</div>
+<div style="text-align:right;max-width:48%"><p style="font-size:22px;font-weight:bold;color:#1a56db">COTIZACIÓN</p><p style="font-weight:bold">${businessName}</p></div>
 </div><hr/>
 <table style="margin-top:14px"><thead><tr style="border-bottom:2px solid #000"><th style="text-align:left;padding-bottom:4px;width:38%">Descripción</th><th style="text-align:right;width:7%">Cant.</th><th style="text-align:right;width:14%">Precio Unit.</th><th style="text-align:right;width:10%">Desc.</th><th style="text-align:right;width:13%">Gravamen</th><th style="text-align:right;width:14%">Total</th></tr></thead><tbody>${filas}</tbody></table>
 <div style="display:flex;justify-content:flex-end;margin-top:20px"><table style="width:300px"><tbody>${totRows}<tr style="border-top:2px solid #000;font-weight:bold;font-size:13px"><td style="padding:4px 8px">Total L</td><td style="text-align:right">L ${tots.total.toFixed(2)}</td></tr></tbody></table></div>
@@ -656,7 +664,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
     const blob = new Blob([html], { type: "text/html" });
     const url = URL.createObjectURL(blob);
     window.open(url, "_blank");
-  }, [printData, dfact]);
+  }, [printData, dfact, branding]);
 
   // ── Emitir cotización
   async function emitirCotizacion() {
@@ -1442,6 +1450,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                   <PrintCotizacion
                     cotizacion={printData}
                     dfact={dfact}
+                    branding={branding}
                     lineas={printData.lineas ?? []}
                   />
                 )}

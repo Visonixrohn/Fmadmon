@@ -44,6 +44,7 @@ import {
 } from "lucide-react";
 import {
   PrintFactura,
+  fetchPrintBranding,
   imprimirEnMovil,
   lempiras,
   type LineaItem,
@@ -113,6 +114,11 @@ export default function FacturasEmitidas() {
     },
   });
 
+  const { data: branding } = useQuery({
+    queryKey: ["print_business_branding"],
+    queryFn: fetchPrintBranding,
+  });
+
   // ─── Filtrado
   const q = search.toLowerCase().trim();
   const filtradas = q
@@ -157,7 +163,7 @@ export default function FacturasEmitidas() {
 
   async function handleMobilePrint() {
     if (!selected || !dfact) return;
-    await imprimirEnMovil(selected, dfact, printLineas);
+    await imprimirEnMovil(selected, dfact, printLineas, branding);
   }
 
   // ─── Anular
@@ -389,6 +395,7 @@ export default function FacturasEmitidas() {
                   <PrintFactura
                     factura={selected}
                     dfact={dfact}
+                    branding={branding}
                     lineas={printLineas}
                   />
                 )}

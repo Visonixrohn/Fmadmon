@@ -63,7 +63,13 @@ import {
   CommandList,
 } from "@/components/ui/command";
 import { useReactToPrint } from "react-to-print";
-import { imprimirEnMovil } from "@/lib/factura-print";
+import {
+  fetchPrintBranding,
+  getBusinessLogoUrl,
+  getBusinessName,
+  imprimirEnMovil,
+  type PrintBranding,
+} from "@/lib/factura-print";
 
 // ─── Tipos ──────────────────────────────────────────────────────────────────
 type TipoGravamen =
@@ -163,13 +169,16 @@ const LABEL_GRAVAMEN: Record<TipoGravamen, string> = {
 function PrintFactura({
   factura,
   dfact,
+  branding,
   lineas,
 }: {
   factura: any;
   dfact: any;
+  branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
   const totales = calcularTotales(lineas);
+  const businessName = getBusinessName(dfact, branding);
 
   return (
     <div
@@ -191,8 +200,8 @@ function PrintFactura({
       {/* Logo y nombre — centrado, arriba de todo */}
       <div style={{ textAlign: "center", marginBottom: "20px" }}>
         <img
-          src="/vsr.png"
-          alt="Visonixro"
+          src={getBusinessLogoUrl(branding)}
+          alt={businessName}
           style={{
             width: "90px",
             height: "90px",
@@ -210,7 +219,7 @@ function PrintFactura({
             textTransform: "uppercase",
           }}
         >
-          ESTUDIO DIGITAL VISONIXRO
+          {businessName}
         </p>
       </div>
 
@@ -234,7 +243,7 @@ function PrintFactura({
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
           <p style={{ fontSize: "22px", fontWeight: "bold" }}>FACTURA</p>
-          <p style={{ fontWeight: "bold" }}>{dfact?.nombre || ""}</p>
+          <p style={{ fontWeight: "bold" }}>{businessName}</p>
           <p style={{ fontSize: "11px" }}>{dfact?.direccion || ""}</p>
           <p>RTN: {dfact?.rtn || ""}</p>
           <p>Teléfono: {dfact?.telefono || ""}</p>
@@ -380,7 +389,9 @@ function buildFacturaHtml(
   dfact: any,
   lineas: LineaItem[],
   logoSrc: string,
+  branding?: PrintBranding | null,
 ): string {
+  const businessName = getBusinessName(dfact, branding);
   const totales = calcularTotales(lineas);
   const filas = lineas
     .map((l) => {
@@ -433,7 +444,7 @@ function buildFacturaHtml(
 <div class="page">
   <div style="text-align:center;margin-bottom:16px">
     <img src="${logoSrc}" alt="VSR" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto" />
-    <p style="font-weight:bold;font-size:14px;margin-top:4px;letter-spacing:1px;text-transform:uppercase">ESTUDIO DIGITAL VISONIXRO</p>
+    <p style="font-weight:bold;font-size:14px;margin-top:4px;letter-spacing:1px;text-transform:uppercase">${businessName}</p>
   </div>
   <div style="display:flex;justify-content:space-between;margin-bottom:20px">
     <div style="max-width:48%">
@@ -446,7 +457,7 @@ function buildFacturaHtml(
     </div>
     <div style="text-align:right;max-width:48%">
       <p style="font-size:20px;font-weight:bold">FACTURA</p>
-      <p style="font-weight:bold">${dfact?.nombre || ""}</p>
+      <p style="font-weight:bold">${businessName}</p>
       <p style="font-size:11px">${dfact?.direccion || ""}</p>
       <p>RTN: ${dfact?.rtn || ""}</p>
       <p>Teléfono: ${dfact?.telefono || ""}</p>
@@ -512,6 +523,11 @@ export default function Facturar() {
       if (error) throw error;
       return Array.isArray(data) && data.length > 0 ? data[0] : null;
     },
+  });
+
+  const { data: branding } = useQuery({
+    queryKey: ["print_business_branding"],
+    queryFn: fetchPrintBranding,
   });
 
   // ── Catálogo de productos/servicios
@@ -800,8 +816,8 @@ export default function Facturar() {
 
   const handleMobilePrint = useCallback(async () => {
     if (!printData || !dfact) return;
-    await imprimirEnMovil(printData, dfact, printData.lineas ?? []);
-  }, [printData, dfact]);
+    await imprimirEnMovil(printData, dfact, printData.lineas ?? [], branding);
+  }, [printData, dfact, branding]);
 
   async function emitirFactura() {
     if (!dfact) {
@@ -1676,6 +1692,7 @@ export default function Facturar() {
                   <PrintFactura
                     factura={printData}
                     dfact={dfact}
+                    branding={branding}
                     lineas={printData.lineas ?? []}
                   />
                 )}

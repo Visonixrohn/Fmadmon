@@ -1,4 +1,34 @@
 import React from "react";
+import { supabase } from "@/lib/supabase";
+
+export interface PrintBranding {
+  business_name: string | null;
+  logo_path: string | null;
+}
+
+export async function fetchPrintBranding(): Promise<PrintBranding | null> {
+  const { data, error } = await supabase
+    .from("web_settings")
+    .select("business_name,logo_path")
+    .eq("id", 1)
+    .maybeSingle();
+  if (error) throw error;
+  return data;
+}
+
+export function getBusinessName(
+  dfact: any,
+  branding?: PrintBranding | null,
+): string {
+  return branding?.business_name?.trim() || dfact?.nombre || "ESTUDIO DIGITAL VISONIXRO";
+}
+
+export function getBusinessLogoUrl(branding?: PrintBranding | null): string {
+  const logoPath = branding?.logo_path?.trim();
+  if (!logoPath) return "/vsr.png";
+  if (/^(https?:|data:|\/)/i.test(logoPath)) return logoPath;
+  return supabase.storage.from("jabon").getPublicUrl(logoPath).data.publicUrl;
+}
 
 // ─── Tipos ────────────────────────────────────────────────────────────────────
 export type TipoGravamen =
@@ -84,13 +114,16 @@ export const LABEL_GRAVAMEN: Record<TipoGravamen, string> = {
 export function PrintFactura({
   factura,
   dfact,
+  branding,
   lineas,
 }: {
   factura: any;
   dfact: any;
+  branding?: PrintBranding | null;
   lineas: LineaItem[];
 }) {
   const totales = calcularTotales(lineas);
+  const businessName = getBusinessName(dfact, branding);
 
   return (
     <div
@@ -113,8 +146,8 @@ export function PrintFactura({
       {/* Logo */}
       <div style={{ textAlign: "center", marginBottom: "20px" }}>
         <img
-          src="/vsr.png"
-          alt="Visonixro"
+          src={getBusinessLogoUrl(branding)}
+          alt={businessName}
           style={{
             width: "90px",
             height: "90px",
@@ -132,7 +165,7 @@ export function PrintFactura({
             textTransform: "uppercase",
           }}
         >
-          ESTUDIO DIGITAL VISONIXRO
+          {businessName}
         </p>
       </div>
 
@@ -160,7 +193,7 @@ export function PrintFactura({
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
           <p style={{ fontSize: "22px", fontWeight: "bold" }}>FACTURA</p>
-          <p style={{ fontWeight: "bold" }}>{dfact?.nombre || ""}</p>
+          <p style={{ fontWeight: "bold" }}>{businessName}</p>
           <p style={{ fontSize: "11px" }}>{dfact?.direccion || ""}</p>
           <p>RTN: {dfact?.rtn || ""}</p>
           <p>Teléfono: {dfact?.telefono || ""}</p>
@@ -315,6 +348,7 @@ export function buildFacturaHtml(
   dfact: any,
   lineas: LineaItem[],
   logoSrc: string,
+  branding?: PrintBranding | null,
 ): string {
   const totales = calcularTotales(lineas);
   const filas = lineas
@@ -360,6 +394,7 @@ export function buildFacturaHtml(
   const noConstanciaExonerado =
     factura.noConstanciaExonerado || factura.no_constancia_exonerado || "—";
   const noRegistroSag = factura.noRegistroSag || factura.no_registro_sag || "—";
+  const businessName = getBusinessName(dfact, branding);
 
   return `<!DOCTYPE html>
 <html lang="es">
@@ -380,7 +415,7 @@ export function buildFacturaHtml(
 <div class="page">
   <div style="text-align:center;margin-bottom:16px">
     <img src="${logoSrc}" alt="VSR" style="width:80px;height:80px;object-fit:contain;display:block;margin:0 auto" />
-    <p style="font-weight:bold;font-size:14px;margin-top:4px;letter-spacing:1px;text-transform:uppercase">ESTUDIO DIGITAL VISONIXRO</p>
+    <p style="font-weight:bold;font-size:14px;margin-top:4px;letter-spacing:1px;text-transform:uppercase">${businessName}</p>
   </div>
   <div style="display:flex;justify-content:space-between;margin-bottom:20px">
     <div style="max-width:48%">
@@ -393,7 +428,7 @@ export function buildFacturaHtml(
     </div>
     <div style="text-align:right;max-width:48%">
       <p style="font-size:20px;font-weight:bold">FACTURA</p>
-      <p style="font-weight:bold">${dfact?.nombre || ""}</p>
+      <p style="font-weight:bold">${businessName}</p>
       <p style="font-size:11px">${dfact?.direccion || ""}</p>
       <p>RTN: ${dfact?.rtn || ""}</p>
       <p>Teléfono: ${dfact?.telefono || ""}</p>
@@ -445,9 +480,9 @@ export function buildFacturaHtml(
 /** Convierte el logo a base64 para incrustar en HTML móvil.
  *  Usa FileReader.readAsDataURL para ser compatible con imágenes grandes en móviles.
  */
-export async function fetchLogoBase64(): Promise<string> {
+export async function fetchLogoBase64(logoUrl = "/vsr.png"): Promise<string> {
   return new Promise((resolve) => {
-    fetch("/vsr.png")
+    fetch(logoUrl)
       .then((resp) => resp.blob())
       .then((blob) => {
         const reader = new FileReader();
@@ -464,9 +499,10 @@ export async function imprimirEnMovil(
   factura: any,
   dfact: any,
   lineas: LineaItem[],
+  branding?: PrintBranding | null,
 ) {
-  const logoSrc = await fetchLogoBase64();
-  const html = buildFacturaHtml(factura, dfact, lineas, logoSrc);
+  const logoSrc = await fetchLogoBase64(getBusinessLogoUrl(branding));
+  const html = buildFacturaHtml(factura, dfact, lineas, logoSrc, branding);
   const blob = new Blob([html], { type: "text/html;charset=utf-8" });
   const url = URL.createObjectURL(blob);
   window.open(url, "_blank");
