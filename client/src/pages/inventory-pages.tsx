@@ -36,7 +36,6 @@ export function SoapStockPage() {
   const [links, setLinks] = useState<any[]>([]);
   const [available, setAvailable] = useState<Map<string, number>>(new Map());
   const [loading, setLoading] = useState(true);
-  const [deleting, setDeleting] = useState<string | null>(null);
   const [productSearch, setProductSearch] = useState("");
 
   const load = async () => {
@@ -88,22 +87,6 @@ export function SoapStockPage() {
     );
   }, [productsWithLots, available]);
 
-  const deleteBatch = async (batch: BatchStock) => {
-    if (!confirm(`¿Eliminar el lote ${batch.code}? Los pedidos activos asociados se cancelarán; el producto web conservará los demás lotes.`)) return;
-    setDeleting(batch.id);
-    const { data: cancelledCount, error } = await supabase.rpc("delete_batch", { p_batch_id: batch.id });
-    setDeleting(null);
-    if (error) {
-      toast({ title: "No se pudo eliminar el lote", description: error.message, variant: "destructive" });
-      return;
-    }
-    toast({
-      title: "Lote eliminado",
-      description: `${Number(cancelledCount || 0)} pedido(s) o reserva(s) activa(s) cancelada(s).`,
-    });
-    await load();
-  };
-
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex items-start justify-between gap-4">
@@ -144,13 +127,12 @@ export function SoapStockPage() {
               <CardContent className="overflow-x-auto">
                 {product.batches.length === 0 ? <p className="py-4 text-sm text-muted-foreground">Este producto aún no tiene lotes asignados.</p> : (
                   <table className="w-full text-sm">
-                    <thead><tr className="border-b text-left">{["Lote", "Fecha", "Unidades producidas", "Disponibles", "Costo unitario", "Acciones"].map((item) => <th key={item} className="px-2 py-3">{item}</th>)}</tr></thead>
+                    <thead><tr className="border-b text-left">{["Lote", "Fecha", "Unidades producidas", "Disponibles", "Costo unitario"].map((item) => <th key={item} className="px-2 py-3">{item}</th>)}</tr></thead>
                     <tbody>{product.batches.map((batch) => (
                       <tr key={batch.id} className="border-b last:border-0">
                         <td className="px-2 py-3 font-medium">{batch.code}</td><td className="px-2 py-3">{batch.batch_date}</td>
                         <td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{available.get(batch.id) || 0}</td>
                         <td className="px-2 py-3">{currency(batch.unit_cost)}</td>
-                        <td className="px-2 py-3"><Button size="sm" variant="destructive" disabled={deleting === batch.id} onClick={() => deleteBatch(batch)}>{deleting === batch.id ? "Eliminando..." : "Eliminar lote"}</Button></td>
                       </tr>
                     ))}</tbody>
                   </table>

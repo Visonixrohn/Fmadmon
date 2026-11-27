@@ -10,7 +10,7 @@ import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/u
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
-import { Eye, FilePlus2, Printer } from "lucide-react";
+import { Eye, FilePlus2, Pencil, Printer, Trash2 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { Link } from "wouter";
 
@@ -622,6 +622,15 @@ export function ProductionPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [productionDialogOpen, setProductionDialogOpen] = useState(false);
+  const [batchAction, setBatchAction] = useState<"edit" | "delete" | null>(null);
+  const [actionBatch, setActionBatch] = useState<any>(null);
+  const [selectedBatch, setSelectedBatch] = useState<any>(null);
+  const [batchActionSaving, setBatchActionSaving] = useState(false);
+  const [accessCode, setAccessCode] = useState("");
+  const [editedBatchCode, setEditedBatchCode] = useState("");
+  const [editedBatchQuantity, setEditedBatchQuantity] = useState("");
+  const [editedBatchDate, setEditedBatchDate] = useState("");
+  const [editedWebProductId, setEditedWebProductId] = useState("none");
 
   const load = async () => {
     setLoading(true);
@@ -682,6 +691,67 @@ export function ProductionPage() {
     [batch.batch_date, batch.code, batch.recipe_name, batch.quantity, batch.total_cost, batch.unit_cost]
       .some((value) => String(value ?? "").toLowerCase().includes(batchSearch.trim().toLowerCase())),
   );
+  const linkedProductName = (batchId: string) => {
+    const link = productBatchLinks.find((item) => item.batch_id === batchId);
+    return products.find((product) => product.id === link?.web_product_id)?.name ?? null;
+  };
+  const openBatchAction = (action: "edit" | "delete", batch: any) => {
+    setActionBatch(batch);
+    setAccessCode("");
+    if (action === "edit") {
+      const link = productBatchLinks.find((item) => item.batch_id === batch.id);
+      setEditedBatchCode(batch.code);
+      setEditedBatchQuantity(String(batch.quantity));
+      setEditedBatchDate(batch.batch_date);
+      setEditedWebProductId(link?.web_product_id ?? "none");
+    }
+    setBatchAction(action);
+  };
+  const closeBatchAction = () => {
+    if (batchActionSaving) return;
+    setBatchAction(null);
+    setActionBatch(null);
+    setAccessCode("");
+  };
+  const submitBatchAction = async () => {
+    if (!actionBatch || !accessCode.trim()) {
+      toast({ title: "Ingresa la clave de acceso", variant: "destructive" });
+      return;
+    }
+    setBatchActionSaving(true);
+    const result = batchAction === "delete"
+      ? await supabase.rpc("delete_batch", {
+        p_batch_id: actionBatch.id,
+        p_access_code: accessCode,
+      })
+      : await supabase.rpc("update_batch", {
+        p_batch_id: actionBatch.id,
+        p_code: editedBatchCode.trim(),
+        p_quantity: Number(editedBatchQuantity),
+        p_batch_date: editedBatchDate,
+        p_web_product_id: editedWebProductId === "none" ? null : editedWebProductId,
+        p_access_code: accessCode,
+      });
+    setBatchActionSaving(false);
+    if (result.error) {
+      toast({
+        title: batchAction === "delete" ? "No se pudo eliminar el lote" : "No se pudo editar el lote",
+        description: result.error.message,
+        variant: "destructive",
+      });
+      return;
+    }
+    if (batchAction === "delete") {
+      toast({
+        title: "Lote eliminado",
+        description: `${Number(result.data || 0)} pedido(s) o reserva(s) activa(s) cancelada(s).`,
+      });
+    } else {
+      toast({ title: "Lote actualizado" });
+    }
+    closeBatchAction();
+    await load();
+  };
 
   return (
     <div className="space-y-6 p-4 md:p-6">
@@ -712,13 +782,52 @@ export function ProductionPage() {
         <CardContent className="overflow-x-auto">
           <Input type="search" value={batchSearch} onChange={(event) => setBatchSearch(event.target.value)} placeholder="Buscar lotes..." aria-label="Buscar lotes" className="mb-4 max-w-sm" />
           {loading ? <p className="text-sm text-muted-foreground">Cargando lotes...</p> : (
-            filteredBatches.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">{batchSearch.trim() ? "No se encontraron lotes." : "No hay lotes registrados."}</p> : <table className="w-full text-sm">
-              <thead><tr className="border-b text-left">{["Fecha", "Lote", "Receta", "Unidades", "Costo total", "Costo/barra"].map((head) => <th key={head} className="px-2 py-3">{head}</th>)}</tr></thead>
-              <tbody>{filteredBatches.map((batch) => <tr key={batch.id} className="border-b last:border-0"><td className="px-2 py-3">{batch.batch_date}</td><td className="px-2 py-3">{batch.code}</td><td className="px-2 py-3">{batch.recipe_name}</td><td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{currency(batch.total_cost)}</td><td className="px-2 py-3">{currency(batch.unit_cost)}</td></tr>)}</tbody>
+          filteredBatches.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">{batchSearch.trim() ? "No se encontraron lotes." : "No hay lotes registrados."}</p> : <table className="w-full text-sm">
+            <thead><tr className="border-b text-left">{["Fecha", "Lote", "Receta", "Unidades", "Costo total", "Costo/barra", "Acciones"].map((head) => <th key={head} className="px-2 py-3">{head}</th>)}</tr></thead>
+            <tbody>{filteredBatches.map((batch) => <tr key={batch.id} className="border-b last:border-0"><td className="px-2 py-3">{batch.batch_date}</td><td className="px-2 py-3">{batch.code}</td><td className="px-2 py-3">{batch.recipe_name}</td><td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{currency(batch.total_cost)}</td><td className="px-2 py-3">{currency(batch.unit_cost)}</td><td className="px-2 py-3"><div className="flex gap-1"><Button size="sm" variant="outline" onClick={() => setSelectedBatch(batch)}><Eye className="mr-1 h-4 w-4" />Ver detalles</Button><Button size="sm" variant="outline" onClick={() => openBatchAction("edit", batch)}><Pencil className="mr-1 h-4 w-4" />Editar</Button><Button size="sm" variant="destructive" onClick={() => openBatchAction("delete", batch)}><Trash2 className="mr-1 h-4 w-4" />Eliminar</Button></div></td></tr>)}</tbody>
             </table>
           )}
         </CardContent>
       </Card>
+      <Dialog open={Boolean(selectedBatch)} onOpenChange={(open) => { if (!open) setSelectedBatch(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Detalles del lote</DialogTitle></DialogHeader>
+          {selectedBatch && <div className="space-y-2 text-sm">
+          <p><span className="font-medium">Lote:</span> {selectedBatch.code}</p>
+          <p><span className="font-medium">Fecha:</span> {selectedBatch.batch_date}</p>
+          <p><span className="font-medium">Receta:</span> {selectedBatch.recipe_name}</p>
+          <p><span className="font-medium">Unidades producidas:</span> {selectedBatch.quantity}</p>
+          <p><span className="font-medium">Producto web ligado:</span> {linkedProductName(selectedBatch.id) ?? "Sin producto ligado"}</p>
+          </div>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={batchAction !== null} onOpenChange={(open) => { if (!open) closeBatchAction(); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>{batchAction === "delete" ? "Eliminar lote" : "Editar lote"}</DialogTitle></DialogHeader>
+          {batchAction === "delete" ? (
+          <div className="space-y-4">
+            <p className="text-sm text-muted-foreground">Se eliminará el lote {actionBatch?.code}. Los pedidos y reservas activos asociados se cancelarán.</p>
+            <label className="space-y-1.5 text-sm">Clave de acceso<Input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} autoComplete="current-password" /></label>
+          </div>
+          ) : (
+          <div className="grid gap-4 sm:grid-cols-2">
+            <label className="space-y-1.5 text-sm">Código de lote<Input value={editedBatchCode} onChange={(event) => setEditedBatchCode(event.target.value)} /></label>
+            <label className="space-y-1.5 text-sm">Unidades producidas<Input type="number" min="1" step="1" value={editedBatchQuantity} onChange={(event) => setEditedBatchQuantity(event.target.value)} /></label>
+            <label className="space-y-1.5 text-sm">Fecha<Input type="date" value={editedBatchDate} onChange={(event) => setEditedBatchDate(event.target.value)} /></label>
+            <label className="space-y-1.5 text-sm">Producto web ligado
+              <Select value={editedWebProductId} onValueChange={setEditedWebProductId}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Sin producto ligado</SelectItem>{products.map((product) => <SelectItem key={product.id} value={product.id}>{product.name}{product.active ? "" : " (inactivo)"}</SelectItem>)}</SelectContent></Select>
+            </label>
+            <label className="space-y-1.5 text-sm sm:col-span-2">Clave de acceso<Input type="password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} autoComplete="current-password" /></label>
+          </div>
+          )}
+          <div className="flex justify-end gap-2">
+          <Button variant="outline" onClick={closeBatchAction} disabled={batchActionSaving}>Cancelar</Button>
+          <Button variant={batchAction === "delete" ? "destructive" : "default"} onClick={submitBatchAction} disabled={batchActionSaving}>
+            {batchActionSaving ? "Guardando..." : batchAction === "delete" ? "Eliminar lote" : "Guardar cambios"}
+          </Button>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

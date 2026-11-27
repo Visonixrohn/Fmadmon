@@ -362,15 +362,16 @@ export default function Cotizar() {
     },
   });
 
-  // ── Catálogo de productos/servicios
+  // ── Catálogo web de productos
   const { data: catalogo = [] } = useQuery({
-    queryKey: ["productos_servicios"],
+    queryKey: ["web_products_quote_catalog"],
     queryFn: async () => {
       const { data, error } = await supabase
-        .from("productos_servicios")
-        .select("*")
-        .eq("activo", true)
-        .order("nombre");
+        .from("web_products")
+        .select("id,name,normal_price,promotion_price")
+        .eq("active", true)
+        .order("sort_order")
+        .order("name");
       if (error) throw error;
       return data ?? [];
     },
@@ -490,6 +491,7 @@ export default function Cotizar() {
   const [mlTotal, setMlTotal] = useState("0");
   const [openDescCombo, setOpenDescCombo] = useState(false);
   const [descSearch, setDescSearch] = useState("");
+  const [mlManual, setMlManual] = useState(false);
 
   function abrirNuevaLinea() {
     setLineaEditId(null);
@@ -499,6 +501,7 @@ export default function Cotizar() {
     setMlDescuento("0");
     setMlGravamen("gravado_15");
     setMlTotal("0");
+    setMlManual(false);
     setOpenDescCombo(false);
     setDescSearch("");
     setShowLineaModal(true);
@@ -513,6 +516,7 @@ export default function Cotizar() {
     setMlGravamen(l.tipoGravamen);
     const { total } = calcularLinea(l);
     setMlTotal(total.toFixed(2));
+    setMlManual(true);
     setOpenDescCombo(false);
     setDescSearch("");
     setShowLineaModal(true);
@@ -535,7 +539,10 @@ export default function Cotizar() {
   }
 
   function guardarLineaModal() {
-    if (!mlDescripcion.trim()) return;
+    if (!mlDescripcion.trim()) {
+      toast({ title: "Ingrese una descripción para el ítem", variant: "destructive" });
+      return;
+    }
     const nuevaLinea: LineaItem = {
       id: lineaEditId ?? uid(),
       descripcion: mlDescripcion,
@@ -669,7 +676,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
         "siguiente_numero_cotizacion",
       );
       if (numError) throw numError;
-      const numero = numData as string;
+      const numero = String(numData);
 
       const payload = {
         numero_cotizacion: numero,
@@ -1178,8 +1185,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
             </DialogTitle>
           </DialogHeader>
           <div className="space-y-3">
-            {/* Catálogo */}
-            <div>
+            {!mlManual && <div>
               <label className="text-sm font-medium mb-1 block">
                 Seleccionar del catálogo
               </label>
@@ -1190,7 +1196,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                     className="w-full justify-between font-normal h-9 px-3 text-sm"
                   >
                     <span className="text-muted-foreground">
-                      Buscar producto/servicio…
+                      Buscar producto web…
                     </span>
                     <ChevronsUpDown className="h-4 w-4 shrink-0 opacity-50" />
                   </Button>
@@ -1209,53 +1215,53 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                           .filter(
                             (p) =>
                               !descSearch ||
-                              p.nombre
+                              p.name
                                 .toLowerCase()
                                 .includes(descSearch.toLowerCase()),
                           )
-                          .map((p: any) => (
+                          .map((p: any) => {
+                            const price = p.promotion_price ?? p.normal_price ?? 0;
+                            return (
                             <CommandItem
                               key={p.id}
                               value={p.id}
                               onSelect={() => {
-                                setMlDescripcion(p.nombre);
-                                setMlPrecio(String(p.precio_unitario ?? "0"));
-                                setMlGravamen(p.tipo_gravamen ?? "gravado_15");
+                                setMlDescripcion(p.name);
+                                setMlPrecio(String(price));
+                                setMlGravamen("gravado_15");
+                                setMlManual(false);
                                 const cant = parseFloat(mlCantidad) || 1;
                                 const desc = parseFloat(mlDescuento) || 0;
-                                const precio = parseFloat(
-                                  p.precio_unitario ?? "0",
-                                );
-                                const tasa =
-                                  (p.tipo_gravamen ?? "gravado_15") ===
-                                  "gravado_15"
-                                    ? 0.15
-                                    : p.tipo_gravamen === "gravado_18"
-                                      ? 0.18
-                                      : 0;
+                                const precio = parseFloat(String(price));
                                 const sub = cant * precio - desc;
-                                setMlTotal((sub + sub * tasa).toFixed(2));
+                                setMlTotal((sub * 1.15).toFixed(2));
                                 setOpenDescCombo(false);
                                 setDescSearch("");
                               }}
                             >
                               <div className="flex justify-between w-full">
-                                <span className="text-sm">{p.nombre}</span>
+                                <span className="text-sm">{p.name}</span>
                                 <span className="text-xs text-muted-foreground font-mono">
-                                  L{" "}
-                                  {parseFloat(p.precio_unitario ?? 0).toFixed(
-                                    2,
-                                  )}
+                                  L {parseFloat(String(price)).toFixed(2)}
                                 </span>
                               </div>
                             </CommandItem>
-                          ))}
+                            );
+                          })}
                       </CommandGroup>
                     </CommandList>
                   </Command>
                 </PopoverContent>
               </Popover>
-            </div>
+            </div>}
+            <Button type="button" variant="ghost" className="h-auto p-0 text-sm text-primary underline" onClick={() => {
+              setMlManual((manual) => !manual);
+              setMlDescripcion("");
+              setMlPrecio("0");
+              setMlTotal("0");
+            }}>
+              {mlManual ? "Seleccionar del catálogo web" : "Agregar producto manual"}
+            </Button>
 
             <div>
               <label className="text-sm font-medium mb-1 block">
@@ -1266,6 +1272,7 @@ ${printData.condiciones ? `<div style="margin-top:8px;font-size:11px"><p style="
                 onChange={(e) => setMlDescripcion(e.target.value)}
                 placeholder="Descripción del producto o servicio"
                 rows={2}
+                readOnly={!mlManual}
               />
             </div>
 

@@ -274,6 +274,18 @@ drop index if exists public.web_products_batch_idx;
 create sequence if not exists public.sales_invoice_number_seq;
 create sequence if not exists public.purchases_number_seq;
 create sequence if not exists public.web_order_number_seq;
+create sequence if not exists public.cotizacion_numero_seq;
+
+create or replace function public.siguiente_numero_cotizacion()
+returns text
+language sql
+volatile
+security definer
+set search_path = ''
+as $$
+  select 'COT-' || to_char(current_date, 'YYYY') || '-' ||
+    lpad(nextval('public.cotizacion_numero_seq'::regclass)::text, 6, '0');
+$$;
 
 create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
@@ -2139,7 +2151,9 @@ begin
 end;
 $$;
 
-create or replace function public.delete_batch(p_batch_id uuid)
+drop function if exists public.delete_batch(uuid);
+
+create or replace function public.delete_batch(p_batch_id uuid, p_access_code text)
 returns integer
 language plpgsql
 security definer
@@ -2148,10 +2162,27 @@ as $$
 declare
   v_cancelled_orders integer;
   v_cancelled_reservations integer;
+  v_recipe_id uuid;
 begin
   if auth.uid() is null then
     raise exception 'Debes iniciar sesión para eliminar lotes.';
   end if;
+  if p_access_code is distinct from '8863' then
+    raise exception 'La clave de acceso no es válida.';
+  end if;
+
+  select recipe_id into v_recipe_id
+  from public.batches
+  where id = p_batch_id and owner_id = auth.uid()
+  for update;
+  if not found then
+    raise exception 'No se encontró el lote.';
+  end if;
+
+  perform r.id
+  from public.recipes r
+  where r.id = v_recipe_id
+  for update;
 
   update public.web_orders wo
   set status = 'cancelled', updated_at = now()
@@ -2161,12 +2192,6 @@ begin
       where woi.web_order_id = wo.id and woi.batch_id = p_batch_id
     );
   get diagnostics v_cancelled_orders = row_count;
-
-  perform r.id
-  from public.recipes r
-  join public.batches b on b.recipe_id = r.id
-  where b.id = p_batch_id
-  for update of r;
 
   update public.manual_reservations reservation
   set status = 'cancelled'
@@ -2178,12 +2203,69 @@ begin
     );
   get diagnostics v_cancelled_reservations = row_count;
 
-  delete from public.batches where id = p_batch_id;
+  delete from public.batches where id = p_batch_id and owner_id = auth.uid();
   if not found then
     raise exception 'No se encontró el lote.';
   end if;
 
   return v_cancelled_orders + v_cancelled_reservations;
+end;
+$$;
+
+create or replace function public.update_batch(
+  p_batch_id uuid,
+  p_code text,
+  p_quantity integer,
+  p_batch_date date,
+  p_web_product_id uuid,
+  p_access_code text
+)
+returns void
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_batch public.batches%rowtype;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión para editar lotes.';
+  end if;
+  if p_access_code is distinct from '8863' then
+    raise exception 'La clave de acceso no es válida.';
+  end if;
+  if nullif(pg_catalog.btrim(p_code), '') is null
+    or p_quantity is null or p_quantity <= 0
+    or p_batch_date is null then
+    raise exception 'Ingresa código, cantidad y fecha válidos.';
+  end if;
+
+  select * into v_batch
+  from public.batches
+  where id = p_batch_id and owner_id = auth.uid()
+  for update;
+  if not found then
+    raise exception 'No se encontró el lote.';
+  end if;
+
+  if p_web_product_id is not null and not exists (
+    select 1 from public.web_products where id = p_web_product_id
+  ) then
+    raise exception 'No se encontró el producto web seleccionado.';
+  end if;
+
+  update public.batches
+  set code = pg_catalog.btrim(p_code),
+      quantity = p_quantity,
+      batch_date = p_batch_date,
+      unit_cost = round(v_batch.total_cost / p_quantity, 4)
+  where id = p_batch_id and owner_id = auth.uid();
+
+  delete from public.web_product_batches where batch_id = p_batch_id;
+  if p_web_product_id is not null then
+    insert into public.web_product_batches (web_product_id, batch_id)
+    values (p_web_product_id, p_batch_id);
+  end if;
 end;
 $$;
 
@@ -2655,7 +2737,9 @@ revoke all on function public.record_expense(text, text, numeric, date, text, te
 revoke all on function public.mark_expense_paid(uuid, text) from public;
 revoke all on function public.reserve_manual_product(uuid, text, text, integer, date) from public;
 revoke all on function public.repay_business_loan(uuid, numeric, date) from public;
-revoke all on function public.delete_batch(uuid) from public;
+revoke all on function public.siguiente_numero_cotizacion() from public;
+revoke all on function public.delete_batch(uuid, text) from public;
+revoke all on function public.update_batch(uuid, text, integer, date, uuid, text) from public;
 grant execute on function public.save_recipe(uuid, text, integer, numeric, numeric, numeric, numeric, numeric, jsonb, jsonb, jsonb) to authenticated;
 grant execute on function public.produce_batch(uuid, text, integer, uuid) to authenticated;
 grant execute on function public.save_sales_order(uuid, text, text, text, text, jsonb) to authenticated;
@@ -2671,7 +2755,9 @@ grant execute on function public.record_expense(text, text, numeric, date, text,
 grant execute on function public.mark_expense_paid(uuid, text) to authenticated;
 grant execute on function public.reserve_manual_product(uuid, text, text, integer, date) to authenticated;
 grant execute on function public.repay_business_loan(uuid, numeric, date) to authenticated;
-grant execute on function public.delete_batch(uuid) to authenticated;
+grant execute on function public.siguiente_numero_cotizacion() to authenticated;
+grant execute on function public.delete_batch(uuid, text) to authenticated;
+grant execute on function public.update_batch(uuid, text, integer, date, uuid, text) to authenticated;
 
 notify pgrst, 'reload schema';
 
