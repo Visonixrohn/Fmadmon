@@ -725,26 +725,26 @@ export function WebProductsPage() {
       ) : products.length === 0 ? (
         <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">No hay productos en el catálogo.</CardContent></Card>
       ) : (
-        <div className="grid gap-5 sm:grid-cols-2 xl:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
           {products.map((product) => (
             <Card key={product.id} className="overflow-hidden">
               {product.image_path ? (
-                <img src={productImageUrl(product.image_path) || ""} alt={product.name} className="h-56 w-full object-cover" />
+                <img src={productImageUrl(product.image_path) || ""} alt={product.name} className="h-32 w-full object-cover sm:h-36" />
               ) : (
-                <div className="flex h-56 items-center justify-center bg-muted text-sm text-muted-foreground">Sin imagen</div>
+                <div className="flex h-32 items-center justify-center bg-muted text-sm text-muted-foreground sm:h-36">Sin imagen</div>
               )}
-              <CardHeader className="pb-2">
-                <CardTitle className="text-lg">{product.name}</CardTitle>
+              <CardHeader className="px-4 pb-2 pt-4">
+                <CardTitle className="line-clamp-1 text-base">{product.name}</CardTitle>
                 <p className="text-xs text-muted-foreground">{product.active ? "Visible en tienda" : "Oculto en tienda"}</p>
               </CardHeader>
-              <CardContent>
+              <CardContent className="px-4 pb-4">
                 <div className="flex items-baseline gap-2">
-                  {product.promotion_price !== null && <span className="text-lg font-bold">{money(product.promotion_price)}</span>}
-                  {product.normal_price !== null && <span className={product.promotion_price !== null ? "text-sm text-muted-foreground line-through" : "text-lg font-bold"}>{money(product.normal_price)}</span>}
+                  {product.promotion_price !== null && <span className="text-base font-bold">{money(product.promotion_price)}</span>}
+                  {product.normal_price !== null && <span className={product.promotion_price !== null ? "text-xs text-muted-foreground line-through" : "text-base font-bold"}>{money(product.normal_price)}</span>}
                 </div>
-                <div className="mt-4 flex gap-2">
-                  <Button variant="outline" className="flex-1" onClick={() => begin(product)}>Editar</Button>
-                  <Button variant="destructive" onClick={() => remove(product)}>Eliminar</Button>
+                <div className="mt-3 flex gap-2">
+                  <Button size="sm" variant="outline" className="flex-1" onClick={() => begin(product)}>Editar</Button>
+                  <Button size="sm" variant="destructive" onClick={() => remove(product)}>Eliminar</Button>
                 </div>
               </CardContent>
             </Card>

@@ -37,7 +37,7 @@ export function SoapStockPage() {
   const [available, setAvailable] = useState<Map<string, number>>(new Map());
   const [loading, setLoading] = useState(true);
   const [deleting, setDeleting] = useState<string | null>(null);
-  const [batchSearches, setBatchSearches] = useState<Record<string, string>>({});
+  const [productSearch, setProductSearch] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -71,6 +71,12 @@ export function SoapStockPage() {
       available: productBatches.reduce((sum, batch) => sum + Number(available.get(batch.id) || 0), 0),
     };
   }), [products, links, batches, available]);
+  const filteredProducts = useMemo(() => {
+    const search = productSearch.trim().toLowerCase();
+    return search
+      ? productsWithLots.filter((product) => product.name.toLowerCase().includes(search))
+      : productsWithLots;
+  }, [productsWithLots, productSearch]);
   const totalAvailable = useMemo(() => {
     const linkedBatchIds = new Set<string>();
     productsWithLots.forEach((product) =>
@@ -112,16 +118,21 @@ export function SoapStockPage() {
           </CardContent>
         </Card>
       )}
+      <Input
+        type="search"
+        value={productSearch}
+        onChange={(event) => setProductSearch(event.target.value)}
+        placeholder="Buscar jabones..."
+        aria-label="Buscar jabones"
+        className="max-w-md"
+      />
       {loading ? <p className="py-10 text-center text-muted-foreground">Cargando lotes y reservas...</p> : productsWithLots.length === 0 ? (
         <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">No hay productos web registrados.</CardContent></Card>
+      ) : filteredProducts.length === 0 ? (
+        <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">No se encontraron jabones para esta búsqueda.</CardContent></Card>
       ) : (
         <div className="space-y-5">
-          {productsWithLots.map((product) => {
-            const search = batchSearches[product.id] || "";
-            const filteredBatches = product.batches.filter((batch) =>
-              [batch.code, batch.batch_date, batch.quantity, available.get(batch.id), batch.unit_cost]
-                .some((value) => String(value ?? "").toLowerCase().includes(search.trim().toLowerCase())),
-            );
+          {filteredProducts.map((product) => {
             return (
             <Card key={product.id} className="overflow-hidden">
               <CardHeader className="flex flex-row items-center gap-4">
@@ -131,11 +142,10 @@ export function SoapStockPage() {
                 <div className="text-right"><p className="text-xs text-muted-foreground">Disponibles</p><p className="text-lg font-bold">{product.available}</p></div>
               </CardHeader>
               <CardContent className="overflow-x-auto">
-                <Input type="search" value={search} onChange={(event) => setBatchSearches({ ...batchSearches, [product.id]: event.target.value })} placeholder={`Buscar lotes de ${product.name}...`} aria-label={`Buscar lotes de ${product.name}`} className="mb-4 max-w-sm" />
-                {product.batches.length === 0 ? <p className="py-4 text-sm text-muted-foreground">Este producto aún no tiene lotes asignados.</p> : filteredBatches.length === 0 ? <p className="py-4 text-center text-sm text-muted-foreground">No se encontraron lotes.</p> : (
+                {product.batches.length === 0 ? <p className="py-4 text-sm text-muted-foreground">Este producto aún no tiene lotes asignados.</p> : (
                   <table className="w-full text-sm">
                     <thead><tr className="border-b text-left">{["Lote", "Fecha", "Unidades producidas", "Disponibles", "Costo unitario", "Acciones"].map((item) => <th key={item} className="px-2 py-3">{item}</th>)}</tr></thead>
-                    <tbody>{filteredBatches.map((batch) => (
+                    <tbody>{product.batches.map((batch) => (
                       <tr key={batch.id} className="border-b last:border-0">
                         <td className="px-2 py-3 font-medium">{batch.code}</td><td className="px-2 py-3">{batch.batch_date}</td>
                         <td className="px-2 py-3">{batch.quantity}</td><td className="px-2 py-3">{available.get(batch.id) || 0}</td>

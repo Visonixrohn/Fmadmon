@@ -55,9 +55,7 @@ export function AppSidebar({ onLogout }: { onLogout?: () => void }) {
   const { isMobile, setOpenMobile } = useSidebar();
   const { toast } = useToast();
   const [logoPath, setLogoPath] = useState<string | null>(null);
-  const [open, setOpen] = useState<Record<string, boolean>>(
-    Object.fromEntries(groups.map((group) => [group.title, true]))
-  );
+  const [openGroup, setOpenGroup] = useState<string | null>(null);
 
   useEffect(() => {
     let active = true;
@@ -96,10 +94,13 @@ export function AppSidebar({ onLogout }: { onLogout?: () => void }) {
       <SidebarContent>
         {groups.map((group) => (
           <SidebarGroup key={group.title} className="p-0">
-            <Collapsible open={open[group.title]} onOpenChange={(value) => setOpen({ ...open, [group.title]: value })}>
+            <Collapsible
+              open={openGroup === group.title}
+              onOpenChange={(value) => setOpenGroup(value ? group.title : null)}
+            >
               <CollapsibleTrigger asChild>
                 <button className="flex w-full items-center justify-between px-4 py-2 text-xs font-semibold uppercase tracking-wide text-muted-foreground">
-                  {group.title}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${open[group.title] ? "" : "-rotate-90"}`} />
+                  {group.title}<ChevronDown className={`h-3.5 w-3.5 transition-transform ${openGroup === group.title ? "" : "-rotate-90"}`} />
                 </button>
               </CollapsibleTrigger>
               <CollapsibleContent>
