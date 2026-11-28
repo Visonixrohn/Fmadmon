@@ -8,7 +8,7 @@ import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
-import { Building2, PackageCheck, ShoppingCart, WalletCards, RotateCcw, MonitorCog, CalendarClock, Plus, TriangleAlert, Ban, Eye, Pencil } from "lucide-react";
+import { Building2, PackageCheck, ShoppingCart, WalletCards, RotateCcw, MonitorCog, CalendarClock, Plus, TriangleAlert, Ban, Eye, Pencil, ClipboardCheck, Gift } from "lucide-react";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -31,6 +31,8 @@ export function ConsignmentsPage() {
   const [liquidations, setLiquidations] = useState<any[]>([]);
   const [returns, setReturns] = useState<any[]>([]);
   const [assets, setAssets] = useState<any[]>([]);
+  const [assetTakes, setAssetTakes] = useState<any[]>([]);
+  const [assetIncidents, setAssetIncidents] = useState<any[]>([]);
   const [visits, setVisits] = useState<any[]>([]);
   const [incidents, setIncidents] = useState<any[]>([]);
   const [open, setOpen] = useState(false);
@@ -54,7 +56,20 @@ export function ConsignmentsPage() {
   const [saleLines, setSaleLines] = useState<Array<{ recipe_id: string; quantity: string; discount: string }>>([]);
   const [paymentForm, setPaymentForm] = useState({ liquidation_id: "", amount: "", payment_date: today(), payment_method: "cash", reference: "", observations: "" });
   const [returnForm, setReturnForm] = useState({ consignment_id: "", recipe_id: "", quantity: "", physical_status: "good", reason: "", idempotency_key: "" });
-  const [assetForm, setAssetForm] = useState({ code: "", name: "", category: "", establishment_id: "", acquisition_value: "", status: "delivered", responsible_name: "", observations: "" });
+  const [assetForm, setAssetForm] = useState({
+    code: "", name: "", category: "", acquisition_value: "", acquisition_date: today(),
+    serial_number: "", brand: "", model: "", physical_condition: "good",
+    useful_life_months: "", residual_value: "", location: "", responsible_name: "", observations: "",
+  });
+  const [assetTakeNotes, setAssetTakeNotes] = useState("");
+  const [assetTakeItems, setAssetTakeItems] = useState<Array<{
+    asset_id: string; found: boolean; counted_establishment_id: string;
+    physical_condition: string; observations: string;
+  }>>([]);
+  const [assetIncidentForm, setAssetIncidentForm] = useState({
+    asset_id: "", incident_type: "damaged", incident_date: today(),
+    description: "", recipient_name: "", observations: "",
+  });
   const [visitForm, setVisitForm] = useState({ establishment_id: "", scheduled_date: today(), responsible_name: "", reason: "", status: "scheduled", observations: "" });
   const [incidentForm, setIncidentForm] = useState({
     consignment_id: "", recipe_id: "", quantity: "1", lot_code: "", expiry_date: "",
@@ -75,7 +90,9 @@ export function ConsignmentsPage() {
       supabase.from("consignment_sales").select("*").order("report_date", { ascending: false }),
       supabase.from("consignment_liquidations").select("*").order("created_at", { ascending: false }),
       supabase.from("consignment_returns").select("*").order("returned_at", { ascending: false }),
-      supabase.from("consignment_assets").select("*").order("name"),
+      supabase.from("consignment_assets").select("*,establishments(commercial_name)").order("name"),
+      supabase.from("fixed_asset_inventory_takes").select("*").order("take_date", { ascending: false }),
+      supabase.from("fixed_asset_incidents").select("*,consignment_assets(code,name),establishments(commercial_name)").order("incident_date", { ascending: false }),
       supabase.from("consignment_visits").select("*,establishments(commercial_name)").order("scheduled_date"),
       supabase.from("consignment_incidents").select("*").order("created_at", { ascending: false }),
       supabase.from("consignment_deliveries").select("*").order("created_at", { ascending: false }),
@@ -94,12 +111,14 @@ export function ConsignmentsPage() {
       setLiquidations(results[5].data || []);
       setReturns(results[6].data || []);
       setAssets(results[7].data || []);
-      setVisits(results[8].data || []);
-      setIncidents(results[9].data || []);
-      setDeliveries(results[10].data || []);
-      setDeliveryItems(results[11].data || []);
-      setSaleItems(results[12].data || []);
-      setPayments(results[13].data || []);
+      setAssetTakes(results[8].data || []);
+      setAssetIncidents(results[9].data || []);
+      setVisits(results[10].data || []);
+      setIncidents(results[11].data || []);
+      setDeliveries(results[12].data || []);
+      setDeliveryItems(results[13].data || []);
+      setSaleItems(results[14].data || []);
+      setPayments(results[15].data || []);
     }
     setLoading(false);
   };
@@ -286,10 +305,83 @@ export function ConsignmentsPage() {
 
   const saveAsset = async () => {
     if (!assetForm.code.trim() || !assetForm.name.trim()) return toast({ title: "Código y nombre son obligatorios", variant: "destructive" });
-    const payload = { ...assetForm, establishment_id: assetForm.establishment_id || null, acquisition_value: Number(assetForm.acquisition_value || 0) };
+    const payload = {
+      ...assetForm,
+      acquisition_value: Number(assetForm.acquisition_value || 0),
+      useful_life_months: assetForm.useful_life_months ? Number(assetForm.useful_life_months) : null,
+      residual_value: Number(assetForm.residual_value || 0),
+    };
     const { error } = await supabase.from("consignment_assets").insert(payload);
     if (error) toast({ title: "No se pudo guardar el activo", description: error.message, variant: "destructive" });
     else { toast({ title: "Activo registrado" }); setOpen(false); await load(); }
+  };
+
+  const startAssetTake = () => {
+    setAssetTakeNotes("");
+    setAssetTakeItems(assets
+      .filter((asset) => !["lost", "donated"].includes(asset.status))
+      .map((asset) => ({
+        asset_id: asset.id,
+        found: true,
+        counted_establishment_id: asset.establishment_id || "",
+        physical_condition: asset.physical_condition || "good",
+        observations: "",
+      })));
+    setTab("asset-takes");
+    setOpen(true);
+  };
+
+  const saveAssetTake = async () => {
+    if (!assetTakeItems.length) return toast({ title: "No hay activos para contar", variant: "destructive" });
+    const { error } = await supabase.rpc("record_fixed_asset_inventory_take", {
+      p_notes: assetTakeNotes || null,
+      p_items: assetTakeItems.map((item) => ({
+        ...item,
+        counted_establishment_id: item.found ? item.counted_establishment_id || null : null,
+      })),
+    });
+    if (error) toast({ title: "No se pudo guardar la toma de inventario", description: error.message, variant: "destructive" });
+    else { toast({ title: "Toma de inventario guardada" }); setOpen(false); await load(); }
+  };
+
+  const saveAssetIncident = async () => {
+    if (!assetIncidentForm.asset_id) return toast({ title: "Selecciona un activo", variant: "destructive" });
+    if (assetIncidentForm.incident_type === "gifted" && !assetIncidentForm.recipient_name.trim()) {
+      return toast({ title: "Indica a quién se entregó el activo", variant: "destructive" });
+    }
+    const { error } = await supabase.rpc("record_fixed_asset_incident", {
+      p_asset_id: assetIncidentForm.asset_id,
+      p_incident_type: assetIncidentForm.incident_type,
+      p_incident_date: assetIncidentForm.incident_date,
+      p_description: assetIncidentForm.description || null,
+      p_recipient_name: assetIncidentForm.recipient_name || null,
+      p_observations: assetIncidentForm.observations || null,
+    });
+    if (error) toast({ title: "No se pudo registrar la novedad", description: error.message, variant: "destructive" });
+    else { toast({ title: "Novedad de activo registrada" }); setOpen(false); await load(); }
+  };
+
+  const assignAsset = async (assetId: string, establishmentId: string) => {
+    const { error } = await supabase.rpc("assign_fixed_asset", {
+      p_asset_id: assetId,
+      p_establishment_id: establishmentId === "none" ? null : establishmentId,
+    });
+    if (error) toast({ title: "No se pudo asignar el activo", description: error.message, variant: "destructive" });
+    else { toast({ title: "Asignación actualizada" }); await load(); }
+  };
+
+  const openNewAsset = () => {
+    setTab("assets");
+    setOpen(true);
+  };
+
+  const openNewAssetIncident = () => {
+    setAssetIncidentForm({
+      asset_id: "", incident_type: "damaged", incident_date: today(),
+      description: "", recipient_name: "", observations: "",
+    });
+    setTab("asset-incidents");
+    setOpen(true);
   };
 
   const saveVisit = async () => {
@@ -336,7 +428,9 @@ export function ConsignmentsPage() {
               tab === "returns" ? "Registrar devolución" :
               tab === "incidents" ? "Registrar incidencia" :
               tab === "cancellations" ? "Cancelar consignación" :
-              tab === "assets" ? "Registrar activo" : "Programar visita"
+              tab === "assets" ? "Registrar activo fijo" :
+              tab === "asset-takes" ? "Toma de inventario de activos" :
+              tab === "asset-incidents" ? "Registrar novedad de activo" : "Programar visita"
             }</DialogTitle></DialogHeader>
             {tab === "establishments" && <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm">Nombre comercial<Input value={establishmentForm.commercial_name} onChange={(e) => setEstablishmentForm({ ...establishmentForm, commercial_name: e.target.value })} /></label>
@@ -431,11 +525,45 @@ export function ConsignmentsPage() {
               <label className="space-y-1 text-sm">Código<Input value={assetForm.code} onChange={(e) => setAssetForm({ ...assetForm, code: e.target.value })} /></label>
               <label className="space-y-1 text-sm">Nombre<Input value={assetForm.name} onChange={(e) => setAssetForm({ ...assetForm, name: e.target.value })} /></label>
               <label className="space-y-1 text-sm">Categoría<Input value={assetForm.category} onChange={(e) => setAssetForm({ ...assetForm, category: e.target.value })} /></label>
-              <label className="space-y-1 text-sm">Establecimiento<Select value={assetForm.establishment_id} onValueChange={(value) => setAssetForm({ ...assetForm, establishment_id: value })}><SelectTrigger><SelectValue placeholder="Disponible / entregar" /></SelectTrigger><SelectContent>{establishments.map((item) => <SelectItem key={item.id} value={item.id}>{item.commercial_name}</SelectItem>)}</SelectContent></Select></label>
-              <label className="space-y-1 text-sm">Valor<Input type="number" min="0" value={assetForm.acquisition_value} onChange={(e) => setAssetForm({ ...assetForm, acquisition_value: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Costo de adquisición<Input type="number" min="0" step="0.01" value={assetForm.acquisition_value} onChange={(e) => setAssetForm({ ...assetForm, acquisition_value: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Fecha de compra<Input type="date" value={assetForm.acquisition_date} onChange={(e) => setAssetForm({ ...assetForm, acquisition_date: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Número de serie<Input value={assetForm.serial_number} onChange={(e) => setAssetForm({ ...assetForm, serial_number: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Marca<Input value={assetForm.brand} onChange={(e) => setAssetForm({ ...assetForm, brand: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Modelo<Input value={assetForm.model} onChange={(e) => setAssetForm({ ...assetForm, model: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Vida útil (meses)<Input type="number" min="1" value={assetForm.useful_life_months} onChange={(e) => setAssetForm({ ...assetForm, useful_life_months: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Valor residual<Input type="number" min="0" step="0.01" value={assetForm.residual_value} onChange={(e) => setAssetForm({ ...assetForm, residual_value: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Ubicación actual<Input value={assetForm.location} onChange={(e) => setAssetForm({ ...assetForm, location: e.target.value })} /></label>
+              <label className="space-y-1 text-sm">Estado físico<Select value={assetForm.physical_condition} onValueChange={(value) => setAssetForm({ ...assetForm, physical_condition: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="good">Bueno</SelectItem><SelectItem value="fair">Regular</SelectItem><SelectItem value="damaged">Dañado</SelectItem><SelectItem value="unusable">Fuera de servicio</SelectItem></SelectContent></Select></label>
               <label className="space-y-1 text-sm">Responsable<Input value={assetForm.responsible_name} onChange={(e) => setAssetForm({ ...assetForm, responsible_name: e.target.value })} /></label>
               <label className="space-y-1 text-sm sm:col-span-2">Observaciones<Textarea value={assetForm.observations} onChange={(e) => setAssetForm({ ...assetForm, observations: e.target.value })} /></label>
               <div className="sm:col-span-2 flex justify-end"><Button onClick={saveAsset}>Guardar activo</Button></div>
+            </div>}
+            {tab === "asset-takes" && <div className="space-y-4">
+              <label className="block space-y-1 text-sm">Notas de la toma<Textarea value={assetTakeNotes} onChange={(e) => setAssetTakeNotes(e.target.value)} placeholder="Responsable, área revisada u observaciones generales" /></label>
+              {assetTakeItems.map((takeItem) => {
+                const asset = assets.find((item) => item.id === takeItem.asset_id);
+                if (!asset) return null;
+                return <div key={takeItem.asset_id} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-2">
+                  <div className="sm:col-span-2">
+                    <p className="font-medium">{asset.code} · {asset.name}</p>
+                    <p className="text-xs text-muted-foreground">Costo: {currency(asset.acquisition_value)} · Ubicación registrada: {asset.establishments?.commercial_name || asset.location || "Bodega"}</p>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm"><input type="checkbox" checked={takeItem.found} onChange={(e) => setAssetTakeItems(assetTakeItems.map((row) => row.asset_id === takeItem.asset_id ? { ...row, found: e.target.checked } : row))} />Activo localizado</label>
+                  <label className="space-y-1 text-sm">Establecimiento donde se encontró<Select disabled={!takeItem.found} value={takeItem.counted_establishment_id || "none"} onValueChange={(value) => setAssetTakeItems(assetTakeItems.map((row) => row.asset_id === takeItem.asset_id ? { ...row, counted_establishment_id: value === "none" ? "" : value } : row))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="none">Bodega / sin asignar</SelectItem>{establishments.map((item) => <SelectItem key={item.id} value={item.id}>{item.commercial_name}</SelectItem>)}</SelectContent></Select></label>
+                  <label className="space-y-1 text-sm">Condición física<Select value={takeItem.physical_condition} onValueChange={(value) => setAssetTakeItems(assetTakeItems.map((row) => row.asset_id === takeItem.asset_id ? { ...row, physical_condition: value } : row))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="good">Bueno</SelectItem><SelectItem value="fair">Regular</SelectItem><SelectItem value="damaged">Dañado</SelectItem><SelectItem value="unusable">Fuera de servicio</SelectItem></SelectContent></Select></label>
+                  <label className="space-y-1 text-sm">Observaciones<Input value={takeItem.observations} onChange={(e) => setAssetTakeItems(assetTakeItems.map((row) => row.asset_id === takeItem.asset_id ? { ...row, observations: e.target.value } : row))} /></label>
+                </div>;
+              })}
+              <div className="flex justify-end"><Button onClick={saveAssetTake}>Guardar toma ({assetTakeItems.length} activos)</Button></div>
+            </div>}
+            {tab === "asset-incidents" && <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1 text-sm sm:col-span-2">Activo<Select value={assetIncidentForm.asset_id} onValueChange={(value) => setAssetIncidentForm({ ...assetIncidentForm, asset_id: value })}><SelectTrigger><SelectValue placeholder="Selecciona un activo" /></SelectTrigger><SelectContent>{assets.filter((item) => !["lost", "donated"].includes(item.status)).map((item) => <SelectItem key={item.id} value={item.id}>{item.code} · {item.name} ({currency(item.acquisition_value)})</SelectItem>)}</SelectContent></Select></label>
+              <label className="space-y-1 text-sm">Novedad<Select value={assetIncidentForm.incident_type} onValueChange={(value) => setAssetIncidentForm({ ...assetIncidentForm, incident_type: value })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="damaged">Dañado</SelectItem><SelectItem value="lost">Perdido</SelectItem><SelectItem value="gifted">Regalado</SelectItem></SelectContent></Select></label>
+              <label className="space-y-1 text-sm">Fecha<Input type="date" value={assetIncidentForm.incident_date} onChange={(e) => setAssetIncidentForm({ ...assetIncidentForm, incident_date: e.target.value })} /></label>
+              {assetIncidentForm.incident_type === "gifted" && <label className="space-y-1 text-sm sm:col-span-2">Entregado a<Input value={assetIncidentForm.recipient_name} onChange={(e) => setAssetIncidentForm({ ...assetIncidentForm, recipient_name: e.target.value })} /></label>}
+              <label className="space-y-1 text-sm sm:col-span-2">Descripción<Textarea value={assetIncidentForm.description} onChange={(e) => setAssetIncidentForm({ ...assetIncidentForm, description: e.target.value })} /></label>
+              <label className="space-y-1 text-sm sm:col-span-2">Observaciones<Textarea value={assetIncidentForm.observations} onChange={(e) => setAssetIncidentForm({ ...assetIncidentForm, observations: e.target.value })} /></label>
+              <div className="sm:col-span-2 flex justify-end"><Button variant={assetIncidentForm.incident_type === "damaged" ? "default" : "destructive"} onClick={saveAssetIncident}>Registrar novedad</Button></div>
             </div>}
             {tab === "visits" && <div className="grid gap-3 sm:grid-cols-2">
               <label className="space-y-1 text-sm sm:col-span-2">Establecimiento<Select value={visitForm.establishment_id} onValueChange={(value) => setVisitForm({ ...visitForm, establishment_id: value })}><SelectTrigger><SelectValue placeholder="Selecciona" /></SelectTrigger><SelectContent>{establishments.map((item) => <SelectItem key={item.id} value={item.id}>{item.commercial_name}</SelectItem>)}</SelectContent></Select></label>
@@ -558,7 +686,9 @@ export function ConsignmentsPage() {
           <TabsTrigger value="returns"><RotateCcw className="mr-2 h-4 w-4" />Devoluciones</TabsTrigger>
           <TabsTrigger value="incidents"><TriangleAlert className="mr-2 h-4 w-4" />Incidencias</TabsTrigger>
           <TabsTrigger value="cancellations"><Ban className="mr-2 h-4 w-4" />Cancelaciones</TabsTrigger>
-          <TabsTrigger value="assets"><MonitorCog className="mr-2 h-4 w-4" />Activos</TabsTrigger>
+          <TabsTrigger value="assets"><MonitorCog className="mr-2 h-4 w-4" />Activos fijos</TabsTrigger>
+          <TabsTrigger value="asset-takes"><ClipboardCheck className="mr-2 h-4 w-4" />Toma de inventario</TabsTrigger>
+          <TabsTrigger value="asset-incidents"><Gift className="mr-2 h-4 w-4" />Daños y bajas</TabsTrigger>
           <TabsTrigger value="visits"><CalendarClock className="mr-2 h-4 w-4" />Visitas</TabsTrigger>
         </TabsList>
         <TabsContent value="establishments"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Establecimientos</CardTitle><Button size="sm" onClick={startNewEstablishment}>Nuevo</Button></CardHeader><CardContent>{loading ? <p>Cargando...</p> : establishments.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay establecimientos registrados.</p> : <div className="grid gap-3 md:grid-cols-2">{establishments.map((item) => <div key={item.id} className="rounded-lg border p-4"><div className="flex items-start justify-between gap-3"><div><p className="font-semibold">{item.commercial_name}</p><p className="text-sm text-muted-foreground">{item.owner_name || "Propietario no registrado"} · {item.phone || "Sin teléfono"}</p><p className="mt-2 text-sm">{item.address || "Sin dirección"}{item.city ? ` · ${item.city}` : ""}</p><p className="mt-2 text-xs uppercase text-muted-foreground">{item.status}</p></div><Button size="sm" variant="outline" onClick={() => startEditingEstablishment(item)}><Pencil className="mr-2 h-4 w-4" />Editar</Button></div></div>)}</div>}</CardContent></Card></TabsContent>
@@ -568,7 +698,9 @@ export function ConsignmentsPage() {
         <TabsContent value="returns"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Devoluciones</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Registrar devolución</Button></CardHeader><CardContent>{returns.map((item) => <div key={item.id} className="flex justify-between border-b py-3"><div><p className="font-medium">{item.quantity} unidades · {item.physical_status}</p><p className="text-xs text-muted-foreground">{item.returned_at}</p></div><p className="text-sm">{item.reason || "Sin motivo"}</p></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="incidents"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Daños, vencimientos y reemplazos</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Registrar incidencia</Button></CardHeader><CardContent>{incidents.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay incidencias registradas.</p> : incidents.map((item) => <div key={item.id} className="flex flex-wrap justify-between gap-3 border-b py-3 last:border-0"><div><p className="font-medium">{item.incident_type} · {item.quantity} unidad(es)</p><p className="text-xs text-muted-foreground">{item.lot_code ? `Lote ${item.lot_code} · ` : ""}{item.resolution}</p></div><p className="text-sm">{item.description || "Sin descripción"}</p></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="cancellations"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Cancelación administrativa</CardTitle><Button size="sm" variant="destructive" onClick={() => setOpen(true)}>Cancelar consignación</Button></CardHeader><CardContent>{consignments.filter((item) => item.status === "cancelled").length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay consignaciones canceladas.</p> : consignments.filter((item) => item.status === "cancelled").map((item) => <div key={item.id} className="rounded-lg border p-3"><p className="font-medium">{item.code}</p><p className="text-xs text-muted-foreground">{item.establishments?.commercial_name || "Establecimiento"} · Cancelada</p></div>)}</CardContent></Card></TabsContent>
-        <TabsContent value="assets"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Activos en establecimientos</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Nuevo activo</Button></CardHeader><CardContent>{assets.map((item) => <div key={item.id} className="flex justify-between border-b py-3"><div><p className="font-medium">{item.code} · {item.name}</p><p className="text-xs text-muted-foreground">{item.category || "Sin categoría"}</p></div><p className="text-sm">{item.status}</p></div>)}</CardContent></Card></TabsContent>
+        <TabsContent value="assets"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Inventario de activos fijos</CardTitle><Button size="sm" onClick={openNewAsset}><Plus className="mr-2 h-4 w-4" />Nuevo activo</Button></CardHeader><CardContent>{assets.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay activos registrados.</p> : assets.map((item) => <div key={item.id} className="flex flex-wrap items-center justify-between gap-3 border-b py-3 last:border-0"><div><p className="font-medium">{item.code} · {item.name}</p><p className="text-xs text-muted-foreground">{item.category || "Sin categoría"} · Costo {currency(item.acquisition_value)} · {item.acquisition_date}</p><p className="text-xs text-muted-foreground">Condición: {item.physical_condition || "No registrada"} · Responsable: {item.responsible_name || "Sin asignar"}</p></div><div className="flex flex-wrap items-center gap-2"><span className="text-sm">{item.status === "available" ? "Disponible" : item.status === "delivered" ? "Asignado" : item.status === "damaged" ? "Dañado" : item.status === "lost" ? "Perdido" : item.status === "donated" ? "Regalado" : item.status === "repaired" ? "Reparado" : item.status}</span><Select disabled={["lost", "donated"].includes(item.status)} value={item.establishment_id || "none"} onValueChange={(value) => assignAsset(item.id, value)}><SelectTrigger className="w-48"><SelectValue placeholder="Asignar a establecimiento" /></SelectTrigger><SelectContent><SelectItem value="none">Bodega / sin asignar</SelectItem>{establishments.map((establishment) => <SelectItem key={establishment.id} value={establishment.id}>{establishment.commercial_name}</SelectItem>)}</SelectContent></Select></div></div>)}</CardContent></Card></TabsContent>
+        <TabsContent value="asset-takes"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Tomas de inventario físico</CardTitle><Button size="sm" onClick={startAssetTake}><ClipboardCheck className="mr-2 h-4 w-4" />Iniciar toma</Button></CardHeader><CardContent>{assetTakes.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">Aún no hay tomas de inventario.</p> : assetTakes.map((take) => <div key={take.id} className="flex flex-wrap justify-between gap-3 border-b py-3 last:border-0"><div><p className="font-medium">Toma del {take.take_date}</p><p className="text-xs text-muted-foreground">{take.notes || "Sin notas"}</p></div><p className="text-sm">Encontrados {take.found_assets}/{take.total_assets} · Faltantes {take.missing_assets}</p></div>)}</CardContent></Card></TabsContent>
+        <TabsContent value="asset-incidents"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Daños, pérdidas y activos regalados</CardTitle><Button size="sm" onClick={openNewAssetIncident}><TriangleAlert className="mr-2 h-4 w-4" />Registrar novedad</Button></CardHeader><CardContent>{assetIncidents.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay novedades de activos registradas.</p> : assetIncidents.map((incident) => <div key={incident.id} className="flex flex-wrap justify-between gap-3 border-b py-3 last:border-0"><div><p className="font-medium">{incident.consignment_assets?.code} · {incident.consignment_assets?.name} — {incident.incident_type === "damaged" ? "Dañado" : incident.incident_type === "lost" ? "Perdido" : "Regalado"}</p><p className="text-xs text-muted-foreground">{incident.incident_date} · Valor al momento: {currency(incident.value_at_incident)}{incident.establishments?.commercial_name ? ` · ${incident.establishments.commercial_name}` : ""}{incident.recipient_name ? ` · Para: ${incident.recipient_name}` : ""}</p></div><p className="text-sm">{incident.description || incident.observations || "Sin detalle"}</p></div>)}</CardContent></Card></TabsContent>
         <TabsContent value="visits"><Card><CardHeader className="flex-row items-center justify-between"><CardTitle>Agenda de visitas</CardTitle><Button size="sm" onClick={() => setOpen(true)}>Nueva visita</Button></CardHeader><CardContent>{visits.map((item) => <div key={item.id} className="flex justify-between border-b py-3"><div><p className="font-medium">{item.establishments?.commercial_name}</p><p className="text-xs text-muted-foreground">{item.scheduled_date} · {item.responsible_name || "Sin responsable"}</p></div><p className="text-sm">{item.status}</p></div>)}</CardContent></Card></TabsContent>
       </Tabs>
     </div>
