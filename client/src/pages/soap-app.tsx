@@ -1,6 +1,6 @@
 import { useEffect, useMemo, useState } from "react";
 import { ExternalLink } from "lucide-react";
-import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell } from "recharts";
+import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, LineChart, Line, Legend } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
@@ -240,7 +240,17 @@ export function DataPage({
 export function DashboardPage() {
   const [counts, setCounts] = useState<Record<string, number>>({});
   const [soapStock, setSoapStock] = useState(0);
-  const [financial, setFinancial] = useState({ sales: [] as any[], expenses: [] as any[], purchases: [] as any[], loans: [] as any[], repayments: [] as any[] });
+  const [financial, setFinancial] = useState({
+    sales: [] as any[],
+    expenses: [] as any[],
+    purchases: [] as any[],
+    loans: [] as any[],
+    repayments: [] as any[],
+    consignments: [] as any[],
+    consignmentSales: [] as any[],
+    liquidations: [] as any[],
+    consignmentPayments: [] as any[],
+  });
   const { toast } = useToast();
   useEffect(() => {
     Promise.all([
@@ -268,12 +278,20 @@ export function DashboardPage() {
       supabase.from("purchases").select("purchase_date,total"),
       supabase.from("business_loans").select("id,principal,loan_date"),
       supabase.from("business_loan_repayments").select("business_loan_id,amount,payment_date"),
-    ]).then(([sales, expenses, purchases, loans, repayments]) => setFinancial({
+      supabase.from("consignments").select("id,code,delivery_date,status,gross_total,created_at"),
+      supabase.from("consignment_sales").select("id,report_date,gross_total,discount_total,commission_total,business_total"),
+      supabase.from("consignment_liquidations").select("id,liquidated_at,gross_total,commission_total,business_total,paid_total,balance_total,status"),
+      supabase.from("consignment_payments").select("id,payment_date,amount,payment_method"),
+    ]).then(([sales, expenses, purchases, loans, repayments, consignments, consignmentSales, liquidations, consignmentPayments]) => setFinancial({
       sales: sales.data || [],
       expenses: expenses.data || [],
       purchases: purchases.data || [],
       loans: loans.data || [],
       repayments: repayments.data || [],
+      consignments: consignments.data || [],
+      consignmentSales: consignmentSales.data || [],
+      liquidations: liquidations.data || [],
+      consignmentPayments: consignmentPayments.data || [],
     }));
   }, []);
 
@@ -312,6 +330,38 @@ export function DashboardPage() {
     { name: "Incobrables", value: lost, color: "#dc2626" },
   ];
 
+  const consignmentSalesTotal = financial.consignmentSales.reduce((sum, item) => sum + Number(item.gross_total || 0), 0);
+  const consignmentCommission = financial.consignmentSales.reduce((sum, item) => sum + Number(item.commission_total || 0), 0);
+  const consignmentBusiness = financial.consignmentSales.reduce((sum, item) => sum + Number(item.business_total || 0), 0);
+  const consignmentBalance = financial.liquidations
+    .filter((item) => item.status !== "paid" && item.status !== "cancelled")
+    .reduce((sum, item) => sum + Number(item.balance_total || 0), 0);
+  const consignmentPaid = financial.consignmentPayments.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+  const consignmentActive = financial.consignments.filter((item) => item.status === "active").length;
+  const netBalance = salesTotal - expensesTotal - purchasesTotal;
+  const grossMargin = salesTotal > 0 ? ((salesTotal - purchasesTotal) / salesTotal) * 100 : 0;
+  const receivables = pending + consignmentBalance;
+
+  const consignmentMonthlyMap: Record<string, { month: string; ventas: number; cobrado: number; porCobrar: number }> = {};
+  months.forEach((month) => {
+    consignmentMonthlyMap[month] = { month, ventas: 0, cobrado: 0, porCobrar: 0 };
+  });
+  financial.consignmentSales.forEach((item) => {
+    const month = item.report_date?.slice(0, 7);
+    if (consignmentMonthlyMap[month]) consignmentMonthlyMap[month].ventas += Number(item.gross_total || 0);
+  });
+  financial.consignmentPayments.forEach((item) => {
+    const month = item.payment_date?.slice(0, 7);
+    if (consignmentMonthlyMap[month]) consignmentMonthlyMap[month].cobrado += Number(item.amount || 0);
+  });
+  financial.liquidations.forEach((item) => {
+    const month = item.liquidated_at?.slice(0, 7);
+    if (consignmentMonthlyMap[month] && item.status !== "paid" && item.status !== "cancelled") {
+      consignmentMonthlyMap[month].porCobrar += Number(item.balance_total || 0);
+    }
+  });
+  const consignmentMonthlyData = months.map((month) => consignmentMonthlyMap[month]);
+
   const cards = [
     ["Jabones en stock", soapStock, "Unidades disponibles"],
     ["Jabones vendidos este mes", soapsSoldThisMonth, "Unidades vendidas"],
@@ -337,6 +387,69 @@ export function DashboardPage() {
         ].map(([title, value]) => (
           <Card key={String(title)}><CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader><CardContent><p className="text-2xl font-bold">{money(value)}</p></CardContent></Card>
         ))}
+      </div>
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-4">
+        {[
+          ["Balance operativo", netBalance],
+          ["Margen bruto", grossMargin],
+          ["Por cobrar", receivables],
+          ["Cobrado en consignación", consignmentPaid],
+        ].map(([title, value]) => (
+          <Card key={String(title)}>
+            <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader>
+            <CardContent>
+              <p className="text-2xl font-bold">{String(title) === "Margen bruto" ? `${Number(value).toFixed(1)}%` : money(value)}</p>
+              <p className="text-xs text-muted-foreground mt-1">{String(title) === "Balance operativo" ? "Ventas menos gastos y compras" : String(title) === "Margen bruto" ? "Ventas menos compras sobre ventas" : "Saldo disponible según estados registrados"}</p>
+            </CardContent>
+          </Card>
+        ))}
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader><CardTitle>Flujo financiero de últimos 6 meses</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <AreaChart data={monthlyData}>
+                <defs>
+                  <linearGradient id="ventasArea" x1="0" y1="0" x2="0" y2="1">
+                    <stop offset="5%" stopColor="#d97706" stopOpacity={0.5}/>
+                    <stop offset="95%" stopColor="#d97706" stopOpacity={0.05}/>
+                  </linearGradient>
+                </defs>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="month" />
+                <YAxis />
+                <Tooltip formatter={(value) => money(value)} />
+                <Legend />
+                <Area type="monotone" dataKey="ventas" name="Ventas" stroke="#d97706" fill="url(#ventasArea)" />
+                <Line type="monotone" dataKey="gastos" name="Gastos" stroke="#dc2626" strokeWidth={2} />
+                <Line type="monotone" dataKey="compras" name="Compras" stroke="#2563eb" strokeWidth={2} />
+              </AreaChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Resumen de cuentas por cobrar</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie data={[
+                  { name: "Ventas pendientes", value: pending, color: "#d97706" },
+                  { name: "Consignaciones", value: consignmentBalance, color: "#7c3aed" },
+                  { name: "Préstamos", value: loanOutstanding, color: "#2563eb" },
+                ]} dataKey="value" nameKey="name" outerRadius={95} paddingAngle={4}>
+                  {[
+                    { name: "Ventas pendientes", value: pending, color: "#d97706" },
+                    { name: "Consignaciones", value: consignmentBalance, color: "#7c3aed" },
+                    { name: "Préstamos", value: loanOutstanding, color: "#2563eb" },
+                  ].map((item) => <Cell key={item.name} fill={item.color} />)}
+                </Pie>
+                <Tooltip formatter={(value) => money(value)} />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
       </div>
       <div className="grid gap-4 lg:grid-cols-3">
         <Card className="lg:col-span-2">
@@ -367,6 +480,72 @@ export function DashboardPage() {
               </PieChart>
             </ResponsiveContainer>
             <div className="grid gap-1 text-sm">{paymentData.map((item) => <div key={item.name} className="flex justify-between"><span>{item.name}</span><strong>{money(item.value)}</strong></div>)}</div>
+          </CardContent>
+        </Card>
+      </div>
+      <div>
+        <div className="mb-3">
+          <h2 className="text-lg font-bold">Consignaciones</h2>
+          <p className="text-sm text-muted-foreground">Ventas, comisiones, cobros y saldos pendientes</p>
+        </div>
+        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+          {[
+            ["Consignaciones activas", consignmentActive],
+            ["Ventas consignadas", consignmentSalesTotal],
+            ["Comisiones", consignmentCommission],
+            ["Ingreso del negocio", consignmentBusiness],
+            ["Saldo por cobrar", consignmentBalance],
+          ].map(([title, value]) => (
+            <Card key={String(title)}>
+              <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader>
+              <CardContent>
+                <p className="text-xl font-bold">{typeof value === "number" && String(title).includes("Consignaciones activas") ? value : money(value)}</p>
+              </CardContent>
+            </Card>
+          ))}
+        </div>
+      </div>
+      <div className="grid gap-4 lg:grid-cols-3">
+        <Card className="lg:col-span-2">
+          <CardHeader><CardTitle>Movimiento mensual de consignaciones</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <LineChart data={consignmentMonthlyData}>
+                <CartesianGrid strokeDasharray="3 3" />
+                <XAxis dataKey="month" />
+                <YAxis />
+                <Tooltip formatter={(value) => money(value)} />
+                <Legend />
+                <Line type="monotone" dataKey="ventas" name="Ventas" stroke="#7c3aed" strokeWidth={3} />
+                <Line type="monotone" dataKey="cobrado" name="Cobrado" stroke="#16a34a" strokeWidth={2} />
+                <Line type="monotone" dataKey="porCobrar" name="Por cobrar" stroke="#dc2626" strokeWidth={2} />
+              </LineChart>
+            </ResponsiveContainer>
+          </CardContent>
+        </Card>
+        <Card>
+          <CardHeader><CardTitle>Distribución de cobros</CardTitle></CardHeader>
+          <CardContent className="h-80">
+            <ResponsiveContainer width="100%" height="100%">
+              <PieChart>
+                <Pie
+                  data={[
+                    { name: "Cobrado", value: consignmentPaid, color: "#16a34a" },
+                    { name: "Saldo pendiente", value: consignmentBalance, color: "#7c3aed" },
+                  ]}
+                  dataKey="value"
+                  nameKey="name"
+                  innerRadius={45}
+                  outerRadius={95}
+                  label
+                >
+                  <Cell fill="#16a34a" />
+                  <Cell fill="#7c3aed" />
+                </Pie>
+                <Tooltip formatter={(value) => money(value)} />
+                <Legend />
+              </PieChart>
+            </ResponsiveContainer>
           </CardContent>
         </Card>
       </div>
