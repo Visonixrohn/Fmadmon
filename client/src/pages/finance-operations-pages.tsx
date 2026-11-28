@@ -14,8 +14,8 @@ const paymentMethods = ["cash", "transfer", "card", "other"] as const;
 const methodLabels: Record<string, string> = { cash: "Efectivo", transfer: "Transferencia", card: "Tarjeta", other: "Otro" };
 
 type PurchaseType = "materials" | "indirects" | "utensils";
-type PurchaseItemDraft = { item_type: PurchaseType; item_id: string; quantity: string; unit_cost: string };
-const newPurchaseItem = (): PurchaseItemDraft => ({ item_type: "materials", item_id: "", quantity: "", unit_cost: "" });
+type PurchaseItemDraft = { item_type: PurchaseType; item_id: string; quantity: string; total_cost: string };
+const newPurchaseItem = (): PurchaseItemDraft => ({ item_type: "materials", item_id: "", quantity: "", total_cost: "" });
 
 export function PurchasesPage() {
   const { toast } = useToast();
@@ -58,7 +58,17 @@ export function PurchasesPage() {
 
   const getOptions = (type: PurchaseType) => type === "materials" ? materials : type === "indirects" ? indirects : utensils;
   const itemName = (line: PurchaseItemDraft) => getOptions(line.item_type).find((item) => item.id === line.item_id)?.name;
-  const lineTotal = (line: PurchaseItemDraft) => Number(line.quantity || 0) * Number(line.unit_cost || 0);
+  const lineTotal = (line: PurchaseItemDraft) => Number(line.total_cost || 0);
+  const unitCost = (line: PurchaseItemDraft) => {
+    const quantity = Number(line.quantity);
+    return quantity > 0 ? lineTotal(line) / quantity : 0;
+  };
+  const unitCostDisplay = (value: number) => new Intl.NumberFormat("es-HN", {
+    style: "currency",
+    currency: "HNL",
+    minimumFractionDigits: 2,
+    maximumFractionDigits: 6,
+  }).format(value);
   const total = lines.reduce((sum, line) => sum + lineTotal(line), 0);
   const unitFor = (line: PurchaseItemDraft) => {
     const item = getOptions(line.item_type).find((candidate) => candidate.id === line.item_id);
@@ -66,8 +76,15 @@ export function PurchasesPage() {
   };
 
   const save = async () => {
-    if (!lines.length || lines.some((line) => !line.item_id || Number(line.quantity) <= 0 || !Number.isFinite(Number(line.unit_cost)) || Number(line.unit_cost) < 0)) {
-      toast({ title: "Completa artículo, cantidad y costo unitario de cada línea", variant: "destructive" });
+    if (!lines.length || lines.some((line) =>
+      !line.item_id ||
+      !Number.isFinite(Number(line.quantity)) ||
+      Number(line.quantity) <= 0 ||
+      !line.total_cost.trim() ||
+      !Number.isFinite(Number(line.total_cost)) ||
+      Number(line.total_cost) < 0
+    )) {
+      toast({ title: "Completa artículo, cantidad y valor total de cada línea", variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -77,7 +94,7 @@ export function PurchasesPage() {
       indirect_id: line.item_type === "indirects" ? line.item_id : null,
       utensil_id: line.item_type === "utensils" ? line.item_id : null,
       quantity: Number(line.quantity),
-      unit_cost: Number(line.unit_cost),
+      unit_cost: unitCost(line),
     }));
     const { error } = await supabase.rpc("record_purchase", {
       p_supplier_name: supplier.trim() || "Proveedor general",
@@ -174,13 +191,14 @@ export function PurchasesPage() {
         <div className="space-y-3">
           <div className="flex items-center justify-between"><h3 className="font-semibold">Artículos</h3><Button size="sm" variant="outline" onClick={() => setLines([...lines, newPurchaseItem()])}>Agregar línea</Button></div>
           {lines.map((line, index) => (
-            <div key={index} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[145px_1fr_115px_130px_auto]">
+            <div key={index} className="grid gap-2 rounded-lg border p-3 sm:grid-cols-[145px_1fr_115px_140px_160px_auto]">
               <Select value={line.item_type} onValueChange={(value) => setLines(lines.map((item, i) => i === index ? { ...newPurchaseItem(), item_type: value as PurchaseType } : item))}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="materials">Materia prima</SelectItem><SelectItem value="indirects">Insumo indirecto</SelectItem><SelectItem value="utensils">Utensilio</SelectItem></SelectContent></Select>
               <Select value={line.item_id} onValueChange={(value) => setLines(lines.map((item, i) => i === index ? { ...item, item_id: value } : item))}><SelectTrigger><SelectValue placeholder="Selecciona artículo" /></SelectTrigger><SelectContent>{getOptions(line.item_type).map((item) => <SelectItem key={item.id} value={item.id}>{item.name}</SelectItem>)}</SelectContent></Select>
-              <Input type="number" min="0.001" step="0.001" placeholder={`Cantidad (${unitFor(line)})`} value={line.quantity} onChange={(e) => setLines(lines.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} />
-              <Input type="number" min="0" step="0.000001" placeholder="Costo unitario" value={line.unit_cost} onChange={(e) => setLines(lines.map((item, i) => i === index ? { ...item, unit_cost: e.target.value } : item))} />
+              <label className="space-y-1.5 text-xs text-muted-foreground">Cantidad ({unitFor(line)})<Input type="number" min="0.001" step="0.001" value={line.quantity} onChange={(e) => setLines(lines.map((item, i) => i === index ? { ...item, quantity: e.target.value } : item))} /></label>
+              <label className="space-y-1.5 text-xs text-muted-foreground">Valor total<Input type="number" min="0" step="0.01" value={line.total_cost} onChange={(e) => setLines(lines.map((item, i) => i === index ? { ...item, total_cost: e.target.value } : item))} /></label>
+              <div className="space-y-1.5 text-xs text-muted-foreground"><span className="block">Costo por {unitFor(line)}</span><div className="flex h-10 items-center rounded-md border bg-muted/40 px-3 text-sm font-medium text-foreground">{line.quantity && Number(line.quantity) > 0 && line.total_cost ? unitCostDisplay(unitCost(line)) : "—"}</div></div>
               <Button size="sm" variant="ghost" disabled={lines.length === 1} onClick={() => setLines(lines.filter((_, i) => i !== index))}>Quitar</Button>
-              <p className="text-right text-xs text-muted-foreground sm:col-span-5">Importe: {currency(lineTotal(line))} {itemName(line) ? `· ${itemName(line)}` : ""}</p>
+              <p className="text-right text-xs text-muted-foreground sm:col-span-6">Importe: {currency(lineTotal(line))} {itemName(line) ? `· ${itemName(line)}` : ""}</p>
             </div>
           ))}
           <div className="flex justify-between border-t pt-3 font-bold"><span>Total de compra</span><span>{currency(total)}</span></div>
