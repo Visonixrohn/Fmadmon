@@ -27,6 +27,7 @@ import Cotizar from "@/pages/cotizar";
 import ConfiguracionFiscalSar from "@/pages/configuracion-fiscal-sar";
 import NotFound from "@/pages/not-found";
 import { ConsignmentsPage } from "@/pages/consignments-pages";
+import { JournalPage, TreasuryPage } from "@/pages/treasury-pages";
 
 const Fields = {
   materials: [
@@ -105,6 +106,12 @@ function Router() {
       <Route path="/ventas/finanzas">
         {() => <FinancePage />}
       </Route>
+      <Route path="/ventas/caja-bancos">
+        {() => <TreasuryPage />}
+      </Route>
+      <Route path="/ventas/libro-diario">
+        {() => <JournalPage />}
+      </Route>
       <Route path="/comercial/pedidos-web">
         {() => <WebOrdersPage />}
       </Route>
@@ -152,6 +159,8 @@ const searchRoutes = [
   ["Gastos", "/ventas/gastos"],
   ["Prestado", "/ventas/prestado"],
   ["Finanzas", "/ventas/finanzas"],
+  ["Caja y bancos", "/ventas/caja-bancos"],
+  ["Libro diario", "/ventas/libro-diario"],
   ["Pedidos web", "/comercial/pedidos-web"],
   ["Reservaciones", "/comercial/reservaciones"],
   ["Pedidos a crear", "/comercial/pedidos-crear"],

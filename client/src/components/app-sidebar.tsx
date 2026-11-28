@@ -39,6 +39,8 @@ const groups: { title: string; items: NavItem[] }[] = [
     { title: "Gastos", url: "/ventas/gastos", icon: Receipt },
     { title: "Prestado", url: "/ventas/prestado", icon: TrendingDown },
     { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
+    { title: "Caja y bancos", url: "/ventas/caja-bancos", icon: WalletCards },
+    { title: "Libro diario", url: "/ventas/libro-diario", icon: BookOpen },
   ] },
   { title: "Comercial", items: [
     { title: "Consignaciones", url: "/consignaciones", icon: Store },

@@ -13,3 +13,5 @@ El esquema y las funciones de Supabase están documentados en [`esquemabase.sql`
 Para habilitar el inventario de activos fijos, ejecuta [`shemasbase2.sql`](./shemasbase2.sql) en Supabase > SQL Editor después de `esquemabase.sql`. Este script agrega los campos de costo y control del activo, las tomas de inventario, asignaciones a establecimientos y el registro de activos dañados, perdidos o regalados.
 
 Si faltan objetos de cotizaciones en Supabase, ejecuta las migraciones de [`migrations/`](./migrations) en Supabase > SQL Editor y en orden cronológico. Estas crean la función de numeración, las tablas de cotizaciones y actualizan la caché del esquema.
+
+Para habilitar la conciliación de caja y bancos y el libro diario, ejecuta [`20261128_financial_treasury_journal.sql`](./migrations/20261128_financial_treasury_journal.sql) en Supabase > SQL Editor. La vista del diario incluye los movimientos históricos existentes sin copiarlos ni duplicarlos. Registra las cuentas bancarias y asigna los pagos transferidos desde el libro diario para separar sus saldos.
