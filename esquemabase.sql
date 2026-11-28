@@ -783,9 +783,15 @@ create table if not exists public.manual_reservations (
   quantity integer not null check (quantity > 0),
   batch_allocations jsonb not null default '[]'::jsonb check (jsonb_typeof(batch_allocations) = 'array'),
   reservation_date date not null default current_date,
-  status text not null default 'active' check (status in ('active', 'cancelled')),
+  status text not null default 'active' check (status in ('active', 'cancelled', 'completed')),
   created_at timestamptz not null default now()
 );
+
+alter table public.manual_reservations
+  drop constraint if exists manual_reservations_status_check;
+alter table public.manual_reservations
+  add constraint manual_reservations_status_check
+  check (status in ('active', 'cancelled', 'completed'));
 
 create table if not exists public.custom_orders (
   id uuid primary key default gen_random_uuid(),
@@ -1642,6 +1648,15 @@ begin
     where woi.recipe_id = v_item.recipe_id
       and wo.status = 'confirmed';
 
+    select v_reserved + coalesce(sum(allocation.quantity), 0)
+    into v_reserved
+    from public.manual_reservations reservation
+    cross join lateral jsonb_to_recordset(reservation.batch_allocations)
+      as allocation(batch_id uuid, quantity integer)
+    join public.batches reserved_batch on reserved_batch.id = allocation.batch_id
+    where reserved_batch.recipe_id = v_item.recipe_id
+      and reservation.status = 'active';
+
     v_available := v_available - v_reserved;
     if v_available < v_item.quantity then
       raise exception 'Existencias insuficientes para "%". Disponibles: %, solicitadas: %.',
@@ -1687,6 +1702,127 @@ begin
   returning * into v_sale;
 
   return v_sale;
+end;
+$$;
+
+create or replace function public.save_web_products_sales_order(
+  p_customer_name text,
+  p_customer_phone text,
+  p_payment_method text,
+  p_payment_status text,
+  p_items jsonb
+)
+returns uuid
+language plpgsql
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_sale_id uuid;
+  v_total numeric(14, 2);
+begin
+  if v_owner is null then
+    raise exception 'Debes iniciar sesión para guardar pedidos.';
+  end if;
+  if p_payment_method is null or p_payment_method not in ('cash', 'transfer', 'card', 'other')
+     or p_payment_status is null or p_payment_status not in ('paid', 'pending') then
+    raise exception 'Selecciona opciones válidas de pago.';
+  end if;
+  if nullif(trim(p_customer_name), '') is not null and length(trim(p_customer_name)) > 160
+     or (p_customer_phone is not null and length(trim(p_customer_phone)) > 40) then
+    raise exception 'Ingresa un nombre y teléfono de cliente válidos.';
+  end if;
+  if p_items is null or jsonb_typeof(p_items) is distinct from 'array'
+     or jsonb_array_length(p_items) = 0 or jsonb_array_length(p_items) > 100 then
+    raise exception 'Agrega entre 1 y 100 productos al pedido.';
+  end if;
+
+  perform wp.id
+  from jsonb_to_recordset(p_items) as item(web_product_id uuid, quantity integer, price_type text)
+  join public.web_products wp on wp.id = item.web_product_id
+  order by wp.id
+  for share of wp;
+
+  if exists (
+    select 1
+    from jsonb_to_recordset(p_items) as item(web_product_id uuid, quantity integer, price_type text)
+    left join public.web_products wp on wp.id = item.web_product_id
+    left join lateral (
+      select (array_agg(distinct b.recipe_id))[1] as recipe_id,
+        count(distinct b.recipe_id) as recipe_count
+      from public.web_product_batches wpb
+      join public.batches b on b.id = wpb.batch_id
+      where wpb.web_product_id = item.web_product_id
+    ) product_recipe on true
+    left join public.recipes r on r.id = product_recipe.recipe_id
+    where item.web_product_id is null or item.quantity is null or item.quantity <= 0
+      or item.price_type is null or item.price_type not in ('detail', 'wholesale', 'event')
+      or wp.id is null or product_recipe.recipe_count <> 1
+      or case item.price_type
+        when 'detail' then coalesce(wp.promotion_price, wp.normal_price, r.price_detail)
+        when 'wholesale' then r.price_wholesale
+        when 'event' then r.price_event
+        else null
+      end is null
+  ) then
+    raise exception 'El pedido contiene un producto web, precio o cantidad inválidos.';
+  end if;
+
+  perform r.id
+  from public.recipes r
+  where r.id in (
+    select distinct b.recipe_id
+    from jsonb_to_recordset(p_items) as item(web_product_id uuid, quantity integer, price_type text)
+    join public.web_product_batches wpb on wpb.web_product_id = item.web_product_id
+    join public.batches b on b.id = wpb.batch_id
+  )
+  order by r.id
+  for update;
+
+  insert into public.sales (owner_id, customer_name, customer_phone, payment_method, payment_status)
+  values (
+    v_owner,
+    coalesce(nullif(trim(p_customer_name), ''), 'Cliente general'),
+    nullif(trim(p_customer_phone), ''),
+    p_payment_method,
+    p_payment_status
+  )
+  returning id into v_sale_id;
+
+  insert into public.sale_items (
+    sale_id, recipe_id, recipe_name, quantity, price_type, unit_price, line_total
+  )
+  select
+    v_sale_id,
+    r.id,
+    wp.name,
+    item.quantity,
+    item.price_type,
+    case item.price_type
+      when 'detail' then coalesce(wp.promotion_price, wp.normal_price, r.price_detail)
+      when 'wholesale' then r.price_wholesale
+      when 'event' then r.price_event
+    end,
+    round(case item.price_type
+      when 'detail' then coalesce(wp.promotion_price, wp.normal_price, r.price_detail)
+      when 'wholesale' then r.price_wholesale
+      when 'event' then r.price_event
+    end * item.quantity, 2)
+  from jsonb_to_recordset(p_items) as item(web_product_id uuid, quantity integer, price_type text)
+  join public.web_products wp on wp.id = item.web_product_id
+  join lateral (
+    select (array_agg(distinct b.recipe_id))[1] as recipe_id
+    from public.web_product_batches wpb
+    join public.batches b on b.id = wpb.batch_id
+    where wpb.web_product_id = wp.id
+  ) product_recipe on true
+  join public.recipes r on r.id = product_recipe.recipe_id;
+
+  select coalesce(sum(line_total), 0) into v_total
+  from public.sale_items where sale_id = v_sale_id;
+
+  update public.sales set subtotal = v_total, total = v_total where id = v_sale_id;
+  return v_sale_id;
 end;
 $$;
 
@@ -2544,6 +2680,74 @@ begin
 end;
 $$;
 
+create or replace function public.complete_manual_reservation(
+  p_reservation_id uuid,
+  p_customer_name text,
+  p_customer_phone text,
+  p_payment_method text,
+  p_payment_status text,
+  p_price_type text
+)
+returns uuid
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_reservation public.manual_reservations%rowtype;
+  v_recipe_count integer;
+  v_sale_id uuid;
+begin
+  if auth.uid() is null then
+    raise exception 'Debes iniciar sesión para facturar una reservación.';
+  end if;
+  if p_payment_method is null or p_payment_method not in ('cash', 'transfer', 'card', 'other')
+     or p_payment_status is null or p_payment_status not in ('paid', 'pending')
+     or p_price_type is null or p_price_type not in ('detail', 'wholesale', 'event') then
+    raise exception 'Selecciona opciones válidas de pago y precio.';
+  end if;
+  if nullif(trim(p_customer_name), '') is null or length(trim(p_customer_name)) > 160
+     or (p_customer_phone is not null and length(trim(p_customer_phone)) > 40) then
+    raise exception 'Ingresa un nombre y teléfono de cliente válidos.';
+  end if;
+
+  select * into v_reservation
+  from public.manual_reservations
+  where id = p_reservation_id and status = 'active'
+  for update;
+  if not found then
+    raise exception 'La reservación ya fue completada, cancelada o no existe.';
+  end if;
+
+  select count(distinct b.recipe_id) into v_recipe_count
+  from jsonb_to_recordset(v_reservation.batch_allocations)
+    as allocation(batch_id uuid, quantity integer)
+  join public.batches b on b.id = allocation.batch_id
+  where allocation.quantity > 0;
+  if v_recipe_count <> 1 then
+    raise exception 'No se encontró una receta compatible para el producto reservado.';
+  end if;
+
+  update public.manual_reservations
+  set status = 'completed'
+  where id = v_reservation.id;
+
+  v_sale_id := public.save_web_products_sales_order(
+    p_customer_name,
+    p_customer_phone,
+    p_payment_method,
+    p_payment_status,
+    jsonb_build_array(jsonb_build_object(
+      'web_product_id', v_reservation.web_product_id,
+      'quantity', v_reservation.quantity,
+      'price_type', p_price_type
+    ))
+  );
+  perform public.issue_sales_order(v_sale_id);
+  return v_sale_id;
+end;
+$$;
+
 create or replace function public.repay_business_loan(
   p_business_loan_id uuid,
   p_amount numeric,
@@ -3165,6 +3369,8 @@ revoke all on function public.save_recipe(uuid, text, integer, numeric, numeric,
 revoke all on function public.produce_batch(uuid, text, integer, uuid) from public;
 revoke all on function public.save_sales_order(uuid, text, text, text, text, jsonb) from public;
 revoke all on function public.issue_sales_order(uuid) from public;
+revoke all on function public.save_web_products_sales_order(text, text, text, text, jsonb) from public;
+revoke all on function public.complete_manual_reservation(uuid, text, text, text, text, text) from public;
 revoke all on function public.record_purchase(text, date, text, text, jsonb) from public;
 revoke all on function public.record_purchase(text, date, text, jsonb) from public;
 revoke all on function public.record_purchase(text, date, jsonb) from public;
@@ -3184,6 +3390,8 @@ grant execute on function public.save_recipe(uuid, text, integer, numeric, numer
 grant execute on function public.produce_batch(uuid, text, integer, uuid) to authenticated;
 grant execute on function public.save_sales_order(uuid, text, text, text, text, jsonb) to authenticated;
 grant execute on function public.issue_sales_order(uuid) to authenticated;
+grant execute on function public.save_web_products_sales_order(text, text, text, text, jsonb) to authenticated;
+grant execute on function public.complete_manual_reservation(uuid, text, text, text, text, text) to authenticated;
 grant execute on function public.record_purchase(text, date, text, text, jsonb) to authenticated;
 grant execute on function public.record_purchase(text, date, text, jsonb) to authenticated;
 grant execute on function public.record_purchase(text, date, jsonb) to authenticated;

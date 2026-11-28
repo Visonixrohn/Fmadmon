@@ -6,7 +6,8 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
-import { loadBatchStock } from "@/pages/operational-pages";
+import { loadBatchStock, webProductImageUrl } from "@/pages/operational-pages";
+import { Link } from "wouter";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -35,7 +36,7 @@ export function ReservationsPage() {
     const [orderResult, manualResult, productsResult, inventory] = await Promise.all([
       supabase.from("web_orders").select("*,web_order_items(*)").order("created_at", { ascending: false }),
       supabase.from("manual_reservations").select("*").order("reservation_date", { ascending: false }),
-      supabase.from("web_products").select("id,name,active").eq("active", true).order("name"),
+      supabase.from("web_products").select("id,name,image_path,active").eq("active", true).order("name"),
       loadBatchStock(),
     ]);
     const error = orderResult.error || manualResult.error || productsResult.error || inventory.error;
@@ -144,8 +145,11 @@ export function ReservationsPage() {
             <Input type="search" value={manualSearch} onChange={(event) => setManualSearch(event.target.value)} placeholder="Buscar apartados manuales..." aria-label="Buscar apartados manuales" />
             {visibleManual.length === 0 ? <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No hay reservas manuales en este filtro.</CardContent></Card> : visibleManual.map((reservation) => (
               <Card key={reservation.id}><CardContent className="flex flex-wrap items-start justify-between gap-3 pt-5">
-                <div><p className="font-medium">{reservation.product_name} × {reservation.quantity}</p><p className="text-sm text-muted-foreground">{reservation.customer_name}{reservation.customer_phone ? ` · ${reservation.customer_phone}` : ""}</p><p className="text-xs text-muted-foreground">Fecha: {reservation.reservation_date} · Lotes apartados: {(reservation.batch_allocations || []).length}</p><span className={`mt-2 inline-block text-xs ${reservation.status === "active" ? "text-green-700" : "text-muted-foreground"}`}>{reservation.status === "active" ? "Activa" : "Cancelada"}</span></div>
-                {reservation.status === "active" && <Button size="sm" variant="destructive" disabled={working === reservation.id} onClick={() => cancelManual(reservation)}>Cancelar y liberar stock</Button>}
+                <div><p className="font-medium">{reservation.product_name} × {reservation.quantity}</p><p className="text-sm text-muted-foreground">{reservation.customer_name}{reservation.customer_phone ? ` · ${reservation.customer_phone}` : ""}</p><p className="text-xs text-muted-foreground">Fecha: {reservation.reservation_date} · Lotes apartados: {(reservation.batch_allocations || []).length}</p><span className={`mt-2 inline-block text-xs ${reservation.status === "active" ? "text-green-700" : "text-muted-foreground"}`}>{reservation.status === "active" ? "Activa" : reservation.status === "completed" ? "Facturada" : "Cancelada"}</span></div>
+                <div className="flex flex-wrap justify-end gap-2">
+                  {reservation.status === "active" && <Button size="sm" asChild><Link href={`/ventas/facturacion?reservation_id=${encodeURIComponent(reservation.id)}`}>Efectuar venta</Link></Button>}
+                  {reservation.status === "active" && <Button size="sm" variant="destructive" disabled={working === reservation.id} onClick={() => cancelManual(reservation)}>Cancelar y liberar stock</Button>}
+                </div>
               </CardContent></Card>
             ))}
           </section>
@@ -156,7 +160,12 @@ export function ReservationsPage() {
           <DialogHeader><DialogTitle>Crear apartado manual</DialogTitle></DialogHeader>
           <div className="space-y-4">
             <label className="space-y-1.5 text-sm">Producto web
-              <Select value={productId} onValueChange={setProductId}><SelectTrigger><SelectValue placeholder="Selecciona producto" /></SelectTrigger><SelectContent>{products.map((product) => <SelectItem key={product.id} value={product.id}>{product.name} · {stockByProduct.get(product.id) || 0} disponibles</SelectItem>)}</SelectContent></Select>
+              <Select value={productId} onValueChange={setProductId}><SelectTrigger><SelectValue placeholder="Selecciona producto" /></SelectTrigger><SelectContent>{products.map((product) => <SelectItem key={product.id} value={product.id}>
+                <span className="flex items-center gap-2">
+                  {product.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-8 w-8 rounded object-cover" /> : <span className="flex h-8 w-8 items-center justify-center rounded bg-muted text-[10px]">Sin imagen</span>}
+                  <span>{product.name} · {stockByProduct.get(product.id) || 0} disponibles</span>
+                </span>
+              </SelectItem>)}</SelectContent></Select>
             </label>
             <label className="space-y-1.5 text-sm">Cliente<Input maxLength={160} value={customerName} onChange={(e) => setCustomerName(e.target.value)} /></label>
             <label className="space-y-1.5 text-sm">Teléfono<Input maxLength={40} value={customerPhone} onChange={(e) => setCustomerPhone(e.target.value)} /></label>

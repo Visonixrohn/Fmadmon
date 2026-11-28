@@ -8,6 +8,10 @@ import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import {
+  AlertDialog, AlertDialogAction, AlertDialogCancel, AlertDialogContent, AlertDialogDescription,
+  AlertDialogFooter, AlertDialogHeader, AlertDialogTitle,
+} from "@/components/ui/alert-dialog";
+import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { Eye, FilePlus2, Pencil, Printer, Trash2 } from "lucide-react";
@@ -832,7 +836,7 @@ export function ProductionPage() {
   );
 }
 
-type CartLine = { recipe_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
+type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
 
 function InternalReceipt({ sale }: { sale: any }) {
   return (
@@ -880,56 +884,102 @@ export function SalesPage() {
   const { toast } = useToast();
   const receiptRef = useRef<HTMLDivElement>(null);
   const [recipes, setRecipes] = useState<Recipe[]>([]);
+  const [products, setProducts] = useState<any[]>([]);
   const [sales, setSales] = useState<any[]>([]);
+  const [reservation, setReservation] = useState<any>(null);
   const [selectedSale, setSelectedSale] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
   const [customer, setCustomer] = useState("");
   const [phone, setPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentStatus, setPaymentStatus] = useState("paid");
-  const [selectedRecipe, setSelectedRecipe] = useState("");
+  const [selectedProduct, setSelectedProduct] = useState("");
   const [quantity, setQuantity] = useState("1");
   const [priceType, setPriceType] = useState<CartLine["price_type"]>("detail");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
+  const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
+  const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
 
   const printReceipt = useReactToPrint({
     contentRef: receiptRef,
     documentTitle: selectedSale?.invoice_number || "Comprobante interno",
   });
 
-  const load = async () => {
+  const load = async (reservationForInvoice = reservationId) => {
     setLoading(true);
-    const [recipeResult, salesResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
+      supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
+      loadBatchStock(),
+      reservationForInvoice
+        ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
     ]);
-    const error = recipeResult.error || salesResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
-    else { setRecipes(recipeResult.data || []); setSales(salesResult.data || []); }
+    else {
+      const recipeRows = recipeResult.data || [];
+      const productRows = (productResult.data || []).map((product: any) => {
+        const batchIds = inventory.links.filter((link: any) => link.web_product_id === product.id).map((link: any) => link.batch_id);
+        const recipeIds = Array.from(new Set(inventory.batches.filter((batch) => batchIds.includes(batch.id)).map((batch) => batch.recipe_id)));
+        const available = batchIds.reduce((sum: number, batchId: string) => sum + Number(inventory.availableByBatch.get(batchId) || 0), 0);
+        return { ...product, recipe_id: recipeIds.length === 1 ? recipeIds[0] : null, available };
+      });
+      setRecipes(recipeRows);
+      setProducts(productRows);
+      setSales(salesResult.data || []);
+      if (reservationForInvoice) {
+        const reserved = reservationResult.data;
+        const product = productRows.find((item: any) => item.id === reserved?.web_product_id);
+        const recipe = recipeRows.find((item: Recipe) => item.id === product?.recipe_id);
+        if (!reserved || reserved.status !== "active" || !product || !recipe) {
+          toast({ title: "No se pudo generar la factura", description: "La reservación ya no está activa o el producto no tiene una receta vinculada.", variant: "destructive" });
+        } else {
+          setReservation(reserved);
+          setCustomer(reserved.customer_name);
+          setPhone(reserved.customer_phone || "");
+          setSelectedProduct(product.id);
+          setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail" }]);
+          setNewInvoiceOpen(true);
+        }
+      }
+    }
     setLoading(false);
   };
 
   useEffect(() => { load(); }, []);
 
-  const priceFor = (recipeId: string, type: CartLine["price_type"]) => {
-    const recipe = recipes.find((item) => item.id === recipeId);
-    return Number(type === "detail" ? recipe?.price_detail : type === "wholesale" ? recipe?.price_wholesale : recipe?.price_event) || 0;
+  const priceFor = (line: CartLine) => {
+    const recipe = recipes.find((item) => item.id === line.recipe_id);
+    const product = products.find((item) => item.id === line.web_product_id);
+    const price = line.price_type === "detail"
+      ? product?.promotion_price ?? product?.normal_price ?? recipe?.price_detail
+      : line.price_type === "wholesale" ? recipe?.price_wholesale : recipe?.price_event;
+    return Number(price) || 0;
   };
-  const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line.recipe_id, line.price_type), 0);
+  const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line), 0);
 
   const addLine = () => {
-    if (!selectedRecipe || Number(quantity) <= 0 || !Number.isInteger(Number(quantity))) {
-      toast({ title: "Selecciona una receta y una cantidad válida", variant: "destructive" });
+    const product = products.find((item) => item.id === selectedProduct);
+    if (!product?.recipe_id || Number(quantity) <= 0 || !Number.isInteger(Number(quantity))) {
+      toast({ title: "Selecciona un producto web vinculado a una receta y una cantidad válida", variant: "destructive" });
       return;
     }
-    if (!priceFor(selectedRecipe, priceType)) {
-      toast({ title: "Este nivel de precio no está configurado en la receta", variant: "destructive" });
+    const alreadyAdded = cart.filter((line) => line.web_product_id === product.id).reduce((sum, line) => sum + line.quantity, 0);
+    if (!reservation && Number(quantity) + alreadyAdded > product.available) {
+      toast({ title: "Existencias insuficientes", description: `Disponibles: ${product.available}.`, variant: "destructive" });
       return;
     }
-    setCart([...cart, { recipe_id: selectedRecipe, quantity: Number(quantity), price_type: priceType }]);
+    const line = { recipe_id: product.recipe_id, web_product_id: product.id, quantity: Number(quantity), price_type: priceType };
+    if (!priceFor(line)) {
+      toast({ title: "Este producto no tiene un precio configurado", variant: "destructive" });
+      return;
+    }
+    setCart([...cart, line]);
   };
 
   const save = async (issue: boolean) => {
@@ -938,13 +988,37 @@ export function SalesPage() {
       return;
     }
     setSaving(true);
-    const { data: saleId, error } = await supabase.rpc("save_sales_order", {
-      p_sale_id: null,
+    if (reservation) {
+      const { error } = await supabase.rpc("complete_manual_reservation", {
+        p_reservation_id: reservation.id,
+        p_customer_name: customer.trim() || reservation.customer_name,
+        p_customer_phone: phone.trim() || null,
+        p_payment_method: paymentMethod,
+        p_payment_status: paymentStatus,
+        p_price_type: cart[0].price_type,
+      });
+      setSaving(false);
+      if (error) {
+        toast({ title: "No se pudo emitir la factura de la reservación", description: error.message, variant: "destructive" });
+        return;
+      }
+      toast({ title: "Factura emitida y reservación completada" });
+      setCart([]);
+      setReservation(null);
+      setNewInvoiceOpen(false);
+      setConfirmReservationSaleOpen(false);
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.delete("reservation_id");
+      window.history.replaceState(null, "", currentUrl);
+      await load(null);
+      return;
+    }
+    const { data: saleId, error } = await supabase.rpc("save_web_products_sales_order", {
       p_customer_name: customer.trim() || "Cliente general",
       p_customer_phone: phone.trim() || null,
       p_payment_method: paymentMethod,
       p_payment_status: paymentStatus,
-      p_items: cart,
+      p_items: cart.map(({ web_product_id, quantity, price_type }) => ({ web_product_id, quantity, price_type })),
     });
     if (error) {
       setSaving(false);
@@ -985,6 +1059,7 @@ export function SalesPage() {
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle>Nueva factura</DialogTitle></DialogHeader>
           <div className="space-y-5">
+          {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
           <div className="grid gap-4 sm:grid-cols-2">
             <label className="space-y-1.5 text-sm">Cliente<Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Cliente general" /></label>
             <label className="space-y-1.5 text-sm">Teléfono<Input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
@@ -996,28 +1071,59 @@ export function SalesPage() {
             </label>
           </div>
           <div className="grid items-end gap-3 sm:grid-cols-[1fr_180px_120px_auto]">
-            <label className="space-y-1.5 text-sm">Producto / receta
-              <Select value={selectedRecipe} onValueChange={setSelectedRecipe}><SelectTrigger><SelectValue placeholder={recipes.length ? "Selecciona producto" : "Primero crea una receta"} /></SelectTrigger><SelectContent>{recipes.map((recipe) => <SelectItem key={recipe.id} value={recipe.id}>{recipe.name}</SelectItem>)}</SelectContent></Select>
+            <label className="space-y-1.5 text-sm">Producto web
+              <Select value={selectedProduct} onValueChange={setSelectedProduct} disabled={Boolean(reservation)}><SelectTrigger><SelectValue placeholder={products.length ? "Selecciona producto" : "No hay productos web"} /></SelectTrigger><SelectContent>{products.filter((product) => (product.active || product.id === reservation?.web_product_id) && product.recipe_id).map((product) => <SelectItem key={product.id} value={product.id} disabled={!reservation && product.available <= 0}>
+                <span className="flex items-center gap-2">
+                  {product.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-8 w-8 rounded object-cover" /> : <span className="flex h-8 w-8 items-center justify-center rounded bg-muted text-[10px]">Sin imagen</span>}
+                  <span>{product.name} · {product.available} disponibles</span>
+                </span>
+              </SelectItem>)}</SelectContent></Select>
             </label>
             <label className="space-y-1.5 text-sm">Precio
-              <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent></Select>
+              <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])} disabled={Boolean(reservation)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent></Select>
             </label>
-            <label className="space-y-1.5 text-sm">Cantidad<Input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} /></label>
-            <Button onClick={addLine}>Agregar</Button>
+            <label className="space-y-1.5 text-sm">Cantidad<Input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} disabled={Boolean(reservation)} /></label>
+            <Button onClick={addLine} disabled={Boolean(reservation)}>Agregar</Button>
           </div>
           {cart.length > 0 && (
             <div className="space-y-2 border-t pt-4">
               {cart.map((line, index) => {
-                const recipe = recipes.find((item) => item.id === line.recipe_id);
-                return <div key={index} className="flex items-center justify-between gap-3 text-sm"><span>{recipe?.name} · {line.quantity} × {line.price_type}</span><span className="ml-auto font-medium">{currency(line.quantity * priceFor(line.recipe_id, line.price_type))}</span><Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button></div>;
+                const product = products.find((item) => item.id === line.web_product_id);
+                return <div key={index} className="flex items-center justify-between gap-3 text-sm">
+                  <span className="flex items-center gap-2">
+                    {product?.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-10 w-10 rounded object-cover" /> : null}
+                    {product?.name} · {line.quantity} × {line.price_type}
+                  </span>
+                  <span className="ml-auto font-medium">{currency(line.quantity * priceFor(line))}</span>
+                  {!reservation && <Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button>}
+                </div>;
               })}
               <div className="flex justify-between border-t pt-3 font-bold"><span>Total</span><span>{currency(total)}</span></div>
-              <div className="flex flex-wrap justify-end gap-2"><Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button><Button disabled={saving} onClick={() => save(true)}>{saving ? "Procesando..." : "Guardar y emitir"}</Button></div>
+              <div className="flex flex-wrap justify-end gap-2">
+                {!reservation && <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
+                <Button disabled={saving} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>{saving ? "Procesando..." : reservation ? "Efectuar venta" : "Guardar y emitir"}</Button>
+              </div>
             </div>
           )}
           </div>
         </DialogContent>
       </Dialog>
+      <AlertDialog open={confirmReservationSaleOpen} onOpenChange={setConfirmReservationSaleOpen}>
+        <AlertDialogContent>
+          <AlertDialogHeader>
+            <AlertDialogTitle>¿Confirmar venta?</AlertDialogTitle>
+            <AlertDialogDescription>
+              Se facturarán {reservation?.quantity} unidad(es) de {reservation?.product_name} para {reservation?.customer_name}. Al confirmar, la reservación se completará y se descontará el stock.
+            </AlertDialogDescription>
+          </AlertDialogHeader>
+          <AlertDialogFooter>
+            <AlertDialogCancel disabled={saving}>Cancelar</AlertDialogCancel>
+            <AlertDialogAction disabled={saving} onClick={() => save(true)}>
+              {saving ? "Procesando..." : "Confirmar venta"}
+            </AlertDialogAction>
+          </AlertDialogFooter>
+        </AlertDialogContent>
+      </AlertDialog>
       <Card>
         <CardHeader><CardTitle>Comprobantes y borradores</CardTitle></CardHeader>
         <CardContent className="space-y-3">
@@ -1052,6 +1158,11 @@ export function SalesPage() {
       </Dialog>
     </div>
   );
+}
+
+export function webProductImageUrl(path: string) {
+  if (/^https?:\/\//i.test(path)) return path;
+  return supabase.storage.from("jabon").getPublicUrl(path).data.publicUrl;
 }
 
 export function FinancePage() {
