@@ -36,7 +36,7 @@ begin
 
   select * into v_sale
   from public.sales
-  where id = p_sale_id and owner_id = v_owner
+  where id = p_sale_id
   for update;
   if not found then
     raise exception 'No se encontró el comprobante.';
