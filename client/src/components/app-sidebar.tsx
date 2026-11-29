@@ -21,32 +21,32 @@ type NavItem = { title: string; url: string; icon: React.ElementType };
 const groups: { title: string; items: NavItem[] }[] = [
   { title: "Inicio", items: [{ title: "Dashboard", url: "/", icon: LayoutDashboard }] },
   { title: "Inventario", items: [
-    { title: "Tomas de inventario", url: "/inventario/tomas", icon: ClipboardCheck },
     { title: "Stock de jabones", url: "/inventario/jabones", icon: Droplets },
     { title: "Materia prima", url: "/inventario/materia-prima", icon: PackageSearch },
     { title: "Insumos indirectos", url: "/inventario/insumos", icon: Boxes },
     { title: "Utensilios", url: "/inventario/utensilios", icon: Wrench },
+    { title: "Tomas de inventario", url: "/inventario/tomas", icon: ClipboardCheck },
   ] },
   { title: "Producción", items: [
-    { title: "Calculadora y recetas", url: "/produccion/calculadora", icon: Calculator },
-    { title: "Recetas guardadas", url: "/produccion/recetas", icon: BookOpen },
     { title: "Producción", url: "/produccion/lotes", icon: Factory },
+    { title: "Recetas guardadas", url: "/produccion/recetas", icon: BookOpen },
+    { title: "Calculadora y recetas", url: "/produccion/calculadora", icon: Calculator },
   ] },
   { title: "Ventas y finanzas", items: [
     { title: "Facturación", url: "/ventas/facturacion", icon: ReceiptText },
     { title: "Cobros pendientes", url: "/ventas/cobros", icon: WalletCards },
     { title: "Compras", url: "/ventas/compras", icon: ShoppingCart },
     { title: "Gastos", url: "/ventas/gastos", icon: Receipt },
-    { title: "Prestado", url: "/ventas/prestado", icon: TrendingDown },
-    { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
     { title: "Caja y bancos", url: "/ventas/caja-bancos", icon: WalletCards },
     { title: "Libro diario", url: "/ventas/libro-diario", icon: BookOpen },
+    { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
+    { title: "Prestado", url: "/ventas/prestado", icon: TrendingDown },
   ] },
   { title: "Comercial", items: [
-    { title: "Consignaciones", url: "/consignaciones", icon: Store },
     { title: "Pedidos web", url: "/comercial/pedidos-web", icon: Globe },
     { title: "Reservaciones", url: "/comercial/reservaciones", icon: CalendarClock },
     { title: "Pedidos a crear", url: "/comercial/pedidos-crear", icon: PencilRuler },
+    { title: "Consignaciones", url: "/consignaciones", icon: Store },
     { title: "Venta y promoción", url: "/comercial/promocion", icon: Megaphone },
   ] },
   { title: "Administración", items: [
@@ -58,10 +58,17 @@ const groups: { title: string; items: NavItem[] }[] = [
 
 export function AppSidebar({ onLogout }: { onLogout?: () => void }) {
   const [location] = useLocation();
+  const activeGroup = groups.find((group) => group.items.some((item) =>
+    location === item.url || (item.url !== "/" && location.startsWith(item.url)),
+  ))?.title || null;
   const { isMobile, setOpenMobile } = useSidebar();
   const { toast } = useToast();
   const [logoPath, setLogoPath] = useState<string | null>(null);
-  const [openGroup, setOpenGroup] = useState<string | null>(null);
+  const [openGroup, setOpenGroup] = useState<string | null>(activeGroup);
+
+  useEffect(() => {
+    if (activeGroup) setOpenGroup(activeGroup);
+  }, [activeGroup]);
 
   useEffect(() => {
     let active = true;
