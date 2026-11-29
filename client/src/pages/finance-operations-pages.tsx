@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BankAccountField } from "@/components/bank-account-field";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -15,6 +16,8 @@ const methodLabels: Record<string, string> = { cash: "Efectivo", transfer: "Tran
 
 type PurchaseType = "materials" | "indirects" | "utensils";
 type PurchaseItemDraft = { item_type: PurchaseType; item_id: string; quantity: string; total_cost: string };
+type PaymentMethod = typeof paymentMethods[number];
+type PendingPurchasePayment = { id: string; method: PaymentMethod; accountId: string };
 const newPurchaseItem = (): PurchaseItemDraft => ({ item_type: "materials", item_id: "", quantity: "", total_cost: "" });
 
 export function PurchasesPage() {
@@ -29,12 +32,14 @@ export function PurchasesPage() {
   const [purchaseDate, setPurchaseDate] = useState(today());
   const [paymentStatus, setPaymentStatus] = useState("paid");
   const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentAccountId, setPaymentAccountId] = useState("");
   const [lines, setLines] = useState<PurchaseItemDraft[]>([newPurchaseItem()]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [workingId, setWorkingId] = useState<string | null>(null);
-  const [expenseForm, setExpenseForm] = useState({ description: "", category: "", amount: "", expense_date: today(), payment_status: "paid", payment_method: "cash" });
+  const [expenseForm, setExpenseForm] = useState({ description: "", category: "", amount: "", expense_date: today(), payment_status: "paid", payment_method: "cash", financial_account_id: "" });
   const [savingExpense, setSavingExpense] = useState(false);
+  const [pendingPayment, setPendingPayment] = useState<PendingPurchasePayment | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -76,6 +81,10 @@ export function PurchasesPage() {
   };
 
   const save = async () => {
+    if (["transfer", "card"].includes(paymentMethod) && !paymentAccountId) {
+      toast({ title: "Selecciona la cuenta bancaria que recibirá o pagará el dinero", variant: "destructive" });
+      return;
+    }
     if (!lines.length || lines.some((line) =>
       !line.item_id ||
       !Number.isFinite(Number(line.quantity)) ||
@@ -96,7 +105,7 @@ export function PurchasesPage() {
       quantity: Number(line.quantity),
       unit_cost: unitCost(line),
     }));
-    const { error } = await supabase.rpc("record_purchase", {
+    const { data: purchase, error } = await supabase.rpc("record_purchase", {
       p_supplier_name: supplier.trim() || "Proveedor general",
       p_purchase_date: purchaseDate,
       p_payment_status: paymentStatus,
@@ -108,18 +117,33 @@ export function PurchasesPage() {
       toast({ title: "No se pudo registrar la compra", description: error.message, variant: "destructive" });
       return;
     }
+    if (purchase?.id) {
+      const { error: accountError } = await supabase.from("purchases")
+        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+        .eq("id", purchase.id);
+      if (accountError) {
+        toast({ title: "Compra guardada, pero no se asignó la cuenta bancaria", description: `${accountError.message} Si quedó pagada, asígnala desde el libro diario; si está pendiente, selecciónala al marcar el pago.`, variant: "destructive" });
+        setOpen(false);
+        setSupplier("");
+        setPaymentAccountId("");
+        setLines([newPurchaseItem()]);
+        await load();
+        return;
+      }
+    }
     toast({ title: "Compra registrada; costos e inventarios actualizados", description: currency(total) });
-    setOpen(false); setSupplier(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setLines([newPurchaseItem()]);
+    setOpen(false); setSupplier(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setPaymentAccountId(""); setLines([newPurchaseItem()]);
     await load();
   };
 
   const saveOtherPurchase = async () => {
-    if (!expenseForm.description.trim() || !expenseForm.category.trim() || Number(expenseForm.amount) <= 0 || !expenseForm.expense_date) {
+    if (!expenseForm.description.trim() || !expenseForm.category.trim() || Number(expenseForm.amount) <= 0 || !expenseForm.expense_date ||
+        (["transfer", "card"].includes(expenseForm.payment_method) && !expenseForm.financial_account_id)) {
       toast({ title: "Completa concepto, categoría, monto y fecha válidos", variant: "destructive" });
       return;
     }
     setSavingExpense(true);
-    const { error } = await supabase.rpc("record_expense", {
+    const { data: expense, error } = await supabase.rpc("record_expense", {
       p_description: expenseForm.description.trim(),
       p_category: expenseForm.category.trim(),
       p_amount: Number(expenseForm.amount),
@@ -132,17 +156,52 @@ export function PurchasesPage() {
       toast({ title: "No se pudo registrar la otra compra como gasto", description: error.message, variant: "destructive" });
       return;
     }
+    if (expense?.id) {
+      const { error: accountError } = await supabase.from("expenses")
+        .update({ financial_account_id: ["transfer", "card"].includes(expenseForm.payment_method) ? expenseForm.financial_account_id : null })
+        .eq("id", expense.id);
+      if (accountError) {
+        toast({ title: "Gasto guardado, pero no se asignó la cuenta bancaria", description: `${accountError.message} Asígnala desde el libro diario si ya está pagado, o al marcarlo como pagado.`, variant: "destructive" });
+        setExpenseOpen(false);
+        setExpenseForm({ description: "", category: "", amount: "", expense_date: today(), payment_status: "paid", payment_method: "cash", financial_account_id: "" });
+        await load();
+        return;
+      }
+    }
     toast({ title: "Otra compra registrada como gasto" });
-    setExpenseForm({ description: "", category: "", amount: "", expense_date: today(), payment_status: "paid", payment_method: "cash" });
+    setExpenseForm({ description: "", category: "", amount: "", expense_date: today(), payment_status: "paid", payment_method: "cash", financial_account_id: "" });
     setExpenseOpen(false);
   };
 
-  const markPaid = async (purchase: any) => {
-    setWorkingId(purchase.id);
-    const { error } = await supabase.rpc("mark_purchase_paid", { p_purchase_id: purchase.id, p_payment_method: paymentMethod });
+  const markPaid = async () => {
+    if (!pendingPayment) return;
+    if (["transfer", "card"].includes(pendingPayment.method) && !pendingPayment.accountId) {
+      toast({ title: "Selecciona la cuenta bancaria para este pago", variant: "destructive" });
+      return;
+    }
+    setWorkingId(pendingPayment.id);
+    const { error } = await supabase.rpc("mark_purchase_paid", {
+      p_purchase_id: pendingPayment.id,
+      p_payment_method: pendingPayment.method,
+    });
+    if (error) {
+      setWorkingId(null);
+      toast({ title: "No se pudo marcar la compra como pagada", description: error.message, variant: "destructive" });
+      return;
+    }
+    const { error: accountError } = await supabase.from("purchases")
+      .update({ financial_account_id: ["transfer", "card"].includes(pendingPayment.method) ? pendingPayment.accountId : null })
+      .eq("id", pendingPayment.id);
     setWorkingId(null);
-    if (error) toast({ title: "No se pudo marcar la compra como pagada", description: error.message, variant: "destructive" });
-    else { toast({ title: "Compra marcada como pagada" }); await load(); }
+    if (accountError) {
+      toast({ title: "Pago registrado, pero no se asignó la cuenta bancaria", description: accountError.message, variant: "destructive" });
+      setPendingPayment(null);
+      await load();
+      return;
+    }
+    toast({ title: "Compra marcada como pagada" });
+    setPendingPayment(null);
+    await load();
   };
 
   const remove = async (purchase: any) => {
@@ -174,7 +233,7 @@ export function PurchasesPage() {
             </div>
             <div className="my-3 space-y-1 border-y py-3">{(purchase.purchase_items || []).map((item: any) => <p key={item.id} className="flex justify-between gap-3 text-sm"><span>{item.item_name} · {item.quantity} {item.unit_label} × {currency(item.unit_cost)}</span><strong>{currency(item.line_total)}</strong></p>)}</div>
             <div className="flex justify-end gap-2">
-              {purchase.payment_status === "pending" && <Button size="sm" variant="secondary" disabled={workingId === purchase.id} onClick={() => markPaid(purchase)}>Marcar pagada</Button>}
+              {purchase.payment_status === "pending" && <Button size="sm" variant="secondary" disabled={workingId === purchase.id} onClick={() => setPendingPayment({ id: purchase.id, method: "cash", accountId: "" })}>Marcar pagada</Button>}
               <Button size="sm" variant="destructive" disabled={workingId === purchase.id} onClick={() => remove(purchase)}>Eliminar</Button>
             </div>
           </div>
@@ -186,7 +245,8 @@ export function PurchasesPage() {
           <label className="space-y-1.5 text-sm">Proveedor<Input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Proveedor general" /></label>
           <label className="space-y-1.5 text-sm">Fecha<Input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} /></label>
           <label className="space-y-1.5 text-sm">Estado de pago<Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagada</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label>
-          <label className="space-y-1.5 text-sm">Forma de pago<Select value={paymentMethod} onValueChange={setPaymentMethod}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label>
+          <label className="space-y-1.5 text-sm">Forma de pago<Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label>
+          {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
         </div>
         <div className="space-y-3">
           <div className="flex items-center justify-between"><h3 className="font-semibold">Artículos</h3><Button size="sm" variant="outline" onClick={() => setLines([...lines, newPurchaseItem()])}>Agregar línea</Button></div>
@@ -205,13 +265,39 @@ export function PurchasesPage() {
         </div>
         <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button><Button disabled={saving} onClick={save}>{saving ? "Actualizando costos..." : "Guardar compra"}</Button></div>
       </DialogContent></Dialog>
+      <Dialog open={Boolean(pendingPayment)} onOpenChange={(open) => { if (!open) setPendingPayment(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar pago de compra</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1.5 text-sm">Forma de pago
+              <Select value={pendingPayment?.method || "cash"} onValueChange={(method: PaymentMethod) => setPendingPayment((current) => current ? {
+                ...current,
+                method,
+                accountId: ["transfer", "card"].includes(method) ? current.accountId : "",
+              } : current)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent>
+              </Select>
+            </label>
+            {pendingPayment && ["transfer", "card"].includes(pendingPayment.method) && <BankAccountField
+              value={pendingPayment.accountId}
+              onChange={(accountId) => setPendingPayment((current) => current ? { ...current, accountId } : current)}
+            />}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setPendingPayment(null)}>Cancelar</Button>
+              <Button disabled={Boolean(workingId)} onClick={() => void markPaid()}>{workingId ? "Guardando..." : "Confirmar pago"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={expenseOpen} onOpenChange={setExpenseOpen}><DialogContent>
         <DialogHeader><DialogTitle>Registrar otra compra como gasto</DialogTitle></DialogHeader>
         <div className="space-y-3">
           <label className="block space-y-1.5 text-sm">Concepto<Input value={expenseForm.description} onChange={(e) => setExpenseForm({ ...expenseForm, description: e.target.value })} /></label>
           <label className="block space-y-1.5 text-sm">Categoría<Input value={expenseForm.category} onChange={(e) => setExpenseForm({ ...expenseForm, category: e.target.value })} placeholder="Ej. Empaque, transporte, servicios" /></label>
           <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-1.5 text-sm">Monto<Input type="number" min="0.01" step="0.01" value={expenseForm.amount} onChange={(e) => setExpenseForm({ ...expenseForm, amount: e.target.value })} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={expenseForm.expense_date} onChange={(e) => setExpenseForm({ ...expenseForm, expense_date: e.target.value })} /></label></div>
-          <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-1.5 text-sm">Estado de pago<Select value={expenseForm.payment_status} onValueChange={(payment_status) => setExpenseForm({ ...expenseForm, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={expenseForm.payment_method} onValueChange={(payment_method) => setExpenseForm({ ...expenseForm, payment_method })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          <div className="grid gap-3 sm:grid-cols-2"><label className="space-y-1.5 text-sm">Estado de pago<Select value={expenseForm.payment_status} onValueChange={(payment_status) => setExpenseForm({ ...expenseForm, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={expenseForm.payment_method} onValueChange={(payment_method) => setExpenseForm({ ...expenseForm, payment_method, financial_account_id: ["transfer", "card"].includes(payment_method) ? expenseForm.financial_account_id : "" })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          {["transfer", "card"].includes(expenseForm.payment_method) && <BankAccountField value={expenseForm.financial_account_id} onChange={(financial_account_id) => setExpenseForm({ ...expenseForm, financial_account_id })} />}
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setExpenseOpen(false)}>Cancelar</Button><Button disabled={savingExpense} onClick={saveOtherPurchase}>{savingExpense ? "Guardando..." : "Guardar gasto"}</Button></div>
         </div>
       </DialogContent></Dialog>
@@ -319,6 +405,7 @@ type ExpenseForm = {
   expense_date: string;
   payment_status: string;
   payment_method: string;
+  financial_account_id: string;
 };
 const emptyExpense = (): ExpenseForm => ({
   description: "",
@@ -327,6 +414,7 @@ const emptyExpense = (): ExpenseForm => ({
   expense_date: today(),
   payment_status: "paid",
   payment_method: "cash",
+  financial_account_id: "",
 });
 
 export function ExpensesPage() {
@@ -338,6 +426,7 @@ export function ExpensesPage() {
   const [form, setForm] = useState<ExpenseForm>(emptyExpense());
   const [saving, setSaving] = useState(false);
   const [workingId, setWorkingId] = useState<string | null>(null);
+  const [pendingPayment, setPendingPayment] = useState<PendingPurchasePayment | null>(null);
 
   const load = async () => {
     setLoading(true);
@@ -357,12 +446,14 @@ export function ExpensesPage() {
       expense_date: expense.expense_date,
       payment_status: expense.payment_status,
       payment_method: expense.payment_method,
+      financial_account_id: expense.financial_account_id || "",
     } : emptyExpense());
     setOpen(true);
   };
 
   const save = async () => {
-    if (!form.description.trim() || !form.category.trim() || Number(form.amount) <= 0 || !form.expense_date) {
+    if (!form.description.trim() || !form.category.trim() || Number(form.amount) <= 0 || !form.expense_date ||
+        (["transfer", "card"].includes(form.payment_method) && !form.financial_account_id)) {
       toast({ title: "Completa descripción, categoría, monto y fecha válidos", variant: "destructive" });
       return;
     }
@@ -375,6 +466,7 @@ export function ExpensesPage() {
         expense_date: form.expense_date,
         payment_status: form.payment_status,
         payment_method: form.payment_method,
+        financial_account_id: ["transfer", "card"].includes(form.payment_method) ? form.financial_account_id : null,
         paid_at: form.payment_status === "paid" ? editing.paid_at || new Date().toISOString() : null,
       }).eq("id", editing.id);
       setSaving(false);
@@ -383,7 +475,7 @@ export function ExpensesPage() {
         return;
       }
     } else {
-      const { error } = await supabase.rpc("record_expense", {
+      const { data: expense, error } = await supabase.rpc("record_expense", {
         p_description: form.description.trim(),
         p_category: form.category.trim(),
         p_amount: Number(form.amount),
@@ -396,18 +488,53 @@ export function ExpensesPage() {
         toast({ title: "No se pudo registrar el gasto", description: error.message, variant: "destructive" });
         return;
       }
+      if (expense?.id) {
+        const { error: accountError } = await supabase.from("expenses")
+          .update({ financial_account_id: form.financial_account_id || null })
+          .eq("id", expense.id);
+        if (accountError) {
+            toast({ title: "Gasto guardado, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígela editando el gasto.`, variant: "destructive" });
+            setEditing(expense);
+            setOpen(true);
+          await load();
+          return;
+        }
+      }
     }
     toast({ title: editing ? "Gasto actualizado" : "Gasto registrado" });
     setOpen(false);
     await load();
   };
 
-  const markPaid = async (expense: any) => {
-    setWorkingId(expense.id);
-    const { error } = await supabase.rpc("mark_expense_paid", { p_expense_id: expense.id, p_payment_method: expense.payment_method });
+  const markPaid = async () => {
+    if (!pendingPayment) return;
+    if (["transfer", "card"].includes(pendingPayment.method) && !pendingPayment.accountId) {
+      toast({ title: "Selecciona la cuenta bancaria para este pago", variant: "destructive" });
+      return;
+    }
+    setWorkingId(pendingPayment.id);
+    const { error } = await supabase.rpc("mark_expense_paid", {
+      p_expense_id: pendingPayment.id,
+      p_payment_method: pendingPayment.method,
+    });
+    if (error) {
+      setWorkingId(null);
+      toast({ title: "No se pudo marcar el gasto como pagado", description: error.message, variant: "destructive" });
+      return;
+    }
+    const { error: accountError } = await supabase.from("expenses")
+      .update({ financial_account_id: ["transfer", "card"].includes(pendingPayment.method) ? pendingPayment.accountId : null })
+      .eq("id", pendingPayment.id);
     setWorkingId(null);
-    if (error) toast({ title: "No se pudo marcar el gasto como pagado", description: error.message, variant: "destructive" });
-    else { toast({ title: "Gasto marcado como pagado" }); await load(); }
+    if (accountError) {
+      toast({ title: "Pago registrado, pero no se asignó la cuenta bancaria", description: accountError.message, variant: "destructive" });
+      setPendingPayment(null);
+      await load();
+      return;
+    }
+    toast({ title: "Gasto marcado como pagado" });
+    setPendingPayment(null);
+    await load();
   };
 
   const remove = async (expense: any) => {
@@ -424,7 +551,7 @@ export function ExpensesPage() {
         {loading ? <p className="text-sm text-muted-foreground">Cargando gastos...</p> : expenses.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay gastos registrados.</p> : expenses.map((expense) => (
           <div key={expense.id} className="flex flex-wrap items-center justify-between gap-3 rounded-lg border p-3">
             <div><p className="font-medium">{expense.description} · {expense.category}</p><p className="text-sm text-muted-foreground">{expense.expense_date} · {methodLabels[expense.payment_method] || expense.payment_method} · {expense.payment_status === "paid" ? "Pagado" : "Pendiente"}</p></div>
-            <div className="flex items-center gap-2"><strong>{currency(expense.amount)}</strong>{expense.payment_status === "pending" && <Button size="sm" variant="secondary" disabled={workingId === expense.id} onClick={() => markPaid(expense)}>Marcar pagado</Button>}<Button size="sm" variant="outline" onClick={() => begin(expense)}>Editar</Button><Button size="sm" variant="destructive" onClick={() => remove(expense)}>Eliminar</Button></div>
+            <div className="flex items-center gap-2"><strong>{currency(expense.amount)}</strong>{expense.payment_status === "pending" && <Button size="sm" variant="secondary" disabled={workingId === expense.id} onClick={() => setPendingPayment({ id: expense.id, method: "cash", accountId: "" })}>Marcar pagado</Button>}<Button size="sm" variant="outline" onClick={() => begin(expense)}>Editar</Button><Button size="sm" variant="destructive" onClick={() => remove(expense)}>Eliminar</Button></div>
           </div>
         ))}
       </CardContent></Card>
@@ -434,10 +561,36 @@ export function ExpensesPage() {
           <label className="space-y-1.5 text-sm">Descripción<Input value={form.description} onChange={(e) => setForm({ ...form, description: e.target.value })} /></label>
           <label className="space-y-1.5 text-sm">Categoría<Input value={form.category} onChange={(e) => setForm({ ...form, category: e.target.value })} /></label>
           <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Monto<Input type="number" min="0.01" step="0.01" value={form.amount} onChange={(e) => setForm({ ...form, amount: e.target.value })} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={form.expense_date} onChange={(e) => setForm({ ...form, expense_date: e.target.value })} /></label></div>
-          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Estado<Select value={form.payment_status} onValueChange={(payment_status) => setForm({ ...form, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={form.payment_method} onValueChange={(payment_method) => setForm({ ...form, payment_method })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Estado<Select value={form.payment_status} onValueChange={(payment_status) => setForm({ ...form, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={form.payment_method} onValueChange={(payment_method) => setForm({ ...form, payment_method, financial_account_id: ["transfer", "card"].includes(payment_method) ? form.financial_account_id : "" })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          {["transfer", "card"].includes(form.payment_method) && <BankAccountField value={form.financial_account_id} onChange={(financial_account_id) => setForm({ ...form, financial_account_id })} />}
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setOpen(false)}>Cancelar</Button><Button disabled={saving} onClick={save}>{saving ? "Guardando..." : "Guardar gasto"}</Button></div>
         </div>
       </DialogContent></Dialog>
+      <Dialog open={Boolean(pendingPayment)} onOpenChange={(open) => { if (!open) setPendingPayment(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar pago del gasto</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1.5 text-sm">Forma de pago
+              <Select value={pendingPayment?.method || "cash"} onValueChange={(method: PaymentMethod) => setPendingPayment((current) => current ? {
+                ...current,
+                method,
+                accountId: ["transfer", "card"].includes(method) ? current.accountId : "",
+              } : current)}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent>
+              </Select>
+            </label>
+            {pendingPayment && ["transfer", "card"].includes(pendingPayment.method) && <BankAccountField
+              value={pendingPayment.accountId}
+              onChange={(accountId) => setPendingPayment((current) => current ? { ...current, accountId } : current)}
+            />}
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setPendingPayment(null)}>Cancelar</Button>
+              <Button disabled={Boolean(workingId)} onClick={() => void markPaid()}>{workingId ? "Guardando..." : "Confirmar pago"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }

@@ -1,10 +1,10 @@
 import { useEffect, useMemo, useState } from "react";
-import { Banknote, Landmark, Plus, RefreshCw } from "lucide-react";
+import { ArrowDownCircle, ArrowUpCircle, Banknote, Landmark, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
-import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
+import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogDescription } from "@/components/ui/dialog";
 import { Input } from "@/components/ui/input";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Badge } from "@/components/ui/badge";
@@ -22,7 +22,7 @@ type Account = {
 
 type JournalEntry = {
   source_id: string;
-  source_type: "sale" | "expense" | "income" | "purchase" | "loan" | "loan_repayment";
+  source_type: "sale" | "expense" | "income" | "purchase" | "loan" | "loan_repayment" | "manual_movement";
   entry_date: string;
   reference: string;
   description: string;
@@ -45,6 +45,7 @@ const sourceTables: Record<JournalEntry["source_type"], string> = {
   purchase: "purchases",
   loan: "business_loans",
   loan_repayment: "business_loan_repayments",
+  manual_movement: "financial_account_movements",
 };
 
 const sourceLabels: Record<JournalEntry["source_type"], string> = {
@@ -54,6 +55,7 @@ const sourceLabels: Record<JournalEntry["source_type"], string> = {
   purchase: "Compra",
   loan: "Dinero prestado",
   loan_repayment: "Devolución recibida",
+  manual_movement: "Movimiento manual",
 };
 
 const methodLabels: Record<string, string> = {
@@ -61,6 +63,7 @@ const methodLabels: Record<string, string> = {
   transfer: "Transferencia",
   card: "Tarjeta",
   other: "Otro",
+  manual: "Manual",
 };
 
 async function loadJournalEntries() {
@@ -95,12 +98,18 @@ export function TreasuryPage() {
   const [accountDialogOpen, setAccountDialogOpen] = useState(false);
   const [savingNewAccount, setSavingNewAccount] = useState(false);
   const [newAccount, setNewAccount] = useState({ name: "", account_number: "", opening_balance: "0" });
+  const [movementAccount, setMovementAccount] = useState<Account | null>(null);
+  const [movementForm, setMovementForm] = useState({ movement_date: today(), direction: "inflow", description: "", amount: "" });
+  const [savingMovement, setSavingMovement] = useState(false);
+  const [accountToDelete, setAccountToDelete] = useState<Account | null>(null);
+  const [accessCode, setAccessCode] = useState("");
+  const [deletingAccount, setDeletingAccount] = useState(false);
 
   const load = async () => {
     setLoading(true);
     try {
       const [accountResult, entriesResult, settingsResult, loansResult, repaymentsResult] = await Promise.all([
-        supabase.from("financial_accounts").select("*").eq("active", true).order("account_type").order("name"),
+        supabase.from("financial_accounts").select("*").order("account_type").order("name"),
         loadJournalEntries(),
         supabase.from("finance_settings").select("opening_date").eq("id", 1).maybeSingle(),
         supabase.from("business_loans").select("id,description,principal,loan_date"),
@@ -152,17 +161,22 @@ export function TreasuryPage() {
   const bankExpected = accountRows.filter((account) => account.account_type === "bank").reduce((sum, account) => sum + account.expectedBalance, 0);
   const unidentifiedBankExpected = accountRows.filter((account) => account.account_type === "unassigned").reduce((sum, account) => sum + account.expectedBalance, 0);
   const expectedLiquid = cashExpected + bankExpected + unidentifiedBankExpected;
-  const bankCount = accountRows.filter((account) => account.account_type === "bank").length;
+  const bankCount = accountRows.filter((account) => account.account_type === "bank" && account.active).length;
   const accountsNeedingReport = accountRows.filter((account) =>
     (account.account_type !== "unassigned" || Math.abs(account.expectedBalance) > 0.005) &&
       (account.reported_balance == null || account.reported_date !== asOf),
   ).length;
-  const allReported = accountsNeedingReport === 0;
-  const reportedTotal = accountRows
-    .filter((account) => account.account_type !== "unassigned")
-    .filter((account) => account.reported_date === asOf)
+  const currentReports = accountRows.filter((account) => account.reported_date === asOf);
+  const cashAccounts = accountRows.filter((account) => account.account_type === "cash");
+  const bankAccounts = accountRows.filter((account) => account.account_type === "bank");
+  const cashReported = currentReports.filter((account) => account.account_type === "cash")
     .reduce((sum, account) => sum + Number(account.reported_balance || 0), 0);
-  const variance = allReported ? expectedLiquid - reportedTotal : null;
+  const bankReported = currentReports.filter((account) => account.account_type === "bank")
+    .reduce((sum, account) => sum + Number(account.reported_balance || 0), 0);
+  const cashMissingReports = cashAccounts.filter((account) => account.reported_date !== asOf).length;
+  const bankMissingReports = bankAccounts.filter((account) => account.reported_date !== asOf).length;
+  const cashVariance = cashMissingReports === 0 ? cashExpected - cashReported : null;
+  const bankVariance = bankMissingReports === 0 ? bankExpected - bankReported : null;
 
   const saveReportedBalance = async (account: Account) => {
     const input = reportedBalances[account.code]?.trim() ?? "";
@@ -206,6 +220,57 @@ export function TreasuryPage() {
     toast({ title: "Cuenta bancaria registrada" });
     setNewAccount({ name: "", account_number: "", opening_balance: "0" });
     setAccountDialogOpen(false);
+    await load();
+  };
+
+  const createMovement = async () => {
+    if (!movementAccount || !movementForm.description.trim() || !movementForm.movement_date ||
+        !Number.isFinite(Number(movementForm.amount)) || Number(movementForm.amount) <= 0) {
+      toast({ title: "Completa cuenta, concepto, fecha e importe válidos", variant: "destructive" });
+      return;
+    }
+    setSavingMovement(true);
+    const { error } = await supabase.from("financial_account_movements").insert({
+      account_id: movementAccount.code,
+      movement_date: movementForm.movement_date,
+      direction: movementForm.direction,
+      description: movementForm.description.trim(),
+      amount: Number(movementForm.amount),
+    });
+    setSavingMovement(false);
+    if (error) {
+      toast({ title: "No se pudo registrar el movimiento", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: movementForm.direction === "inflow" ? "Entrada registrada" : "Salida registrada" });
+    setMovementAccount(null);
+    setMovementForm({ movement_date: today(), direction: "inflow", description: "", amount: "" });
+    await load();
+  };
+
+  const deleteAccount = async () => {
+    if (!accountToDelete || !accessCode.trim()) {
+      toast({ title: "Ingresa la clave de acceso", variant: "destructive" });
+      return;
+    }
+    setDeletingAccount(true);
+    const { data, error } = await supabase.rpc("delete_financial_account", {
+      p_account_code: accountToDelete.code,
+      p_access_code: accessCode,
+    });
+    setDeletingAccount(false);
+    if (error) {
+      toast({ title: "No se pudo eliminar la cuenta", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({
+      title: data === "deactivated" ? "Cuenta inhabilitada" : "Cuenta eliminada",
+      description: data === "deactivated"
+        ? "La cuenta ya tiene movimientos y no podrá usarse en nuevas transacciones."
+        : "La cuenta bancaria fue eliminada.",
+    });
+    setAccountToDelete(null);
+    setAccessCode("");
     await load();
   };
 
@@ -256,6 +321,7 @@ export function TreasuryPage() {
                   <p className="font-semibold">{account.name}</p>
                   {account.account_number && <p className="text-xs text-muted-foreground">•••• {account.account_number.slice(-4)}</p>}
                   {account.account_type === "unassigned" && <Badge variant="destructive" className="mt-1">Requiere identificar banco</Badge>}
+                  {!account.active && <Badge variant="outline" className="mt-1">Inhabilitada</Badge>}
                 </div>
               </div>
               <p className="text-sm">Saldo inicial <strong className="block">{currency(account.opening_balance)}</strong></p>
@@ -269,20 +335,54 @@ export function TreasuryPage() {
                 {account.account_type !== "unassigned" && account.reported_balance != null && account.reported_date === asOf && <Badge variant={Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "secondary" : "destructive"}>
                   {Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "Cuadra" : `Diferencia ${currency(account.expectedBalance - Number(account.reported_balance))}`}
                 </Badge>}
-                  {account.account_type !== "unassigned" && account.reported_balance != null && account.reported_date !== asOf && <span className="text-xs text-muted-foreground">Saldo reportado al {account.reported_date || "sin fecha"}</span>}
+                {account.account_type !== "unassigned" && account.reported_balance != null && account.reported_date !== asOf && <span className="text-xs text-muted-foreground">Saldo reportado al {account.reported_date || "sin fecha"}</span>}
                 {account.account_type !== "unassigned" && <Button size="sm" variant="outline" disabled={savingAccount === account.code} onClick={() => void saveReportedBalance(account)}>
                   {savingAccount === account.code ? "Guardando..." : "Guardar"}
                 </Button>}
+                {account.account_type !== "unassigned" && account.active && <Button size="sm" variant="outline" onClick={() => setMovementAccount(account)}>
+                  <Plus className="mr-1 h-4 w-4" />Movimiento
+                </Button>}
+                {account.account_type === "bank" && account.active && <Button size="icon" variant="destructive" aria-label={`Eliminar ${account.name}`} onClick={() => { setAccountToDelete(account); setAccessCode(""); }}>
+                  <Trash2 className="h-4 w-4" />
+                </Button>}
               </div>
+              {account.account_type !== "unassigned" && <details className="border-t pt-3 lg:col-span-5">
+                <summary className="cursor-pointer text-sm font-medium">Ver movimientos de esta cuenta</summary>
+                <div className="mt-3 space-y-2">
+                  {entries.filter((entry) => entry.account_id === account.code && entry.affects_balance && entry.entry_date >= openingDate && entry.entry_date <= asOf)
+                    .sort((a, b) => (b.entry_date || "").localeCompare(a.entry_date || ""))
+                    .map((entry) => (
+                      <div key={`${entry.source_type}-${entry.source_id}`} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm last:border-0">
+                        <span className="flex items-center gap-2">
+                          {Number(entry.amount) < 0
+                            ? <ArrowUpCircle className="h-4 w-4 text-destructive" />
+                            : <ArrowDownCircle className="h-4 w-4 text-green-700" />}
+                          {entry.entry_date} · {sourceLabels[entry.source_type]} · {entry.reference} · {entry.description}
+                        </span>
+                        <strong className={Number(entry.amount) < 0 ? "text-destructive" : "text-green-700"}>{currency(entry.amount)}</strong>
+                      </div>
+                    ))}
+                  {entries.filter((entry) => entry.account_id === account.code && entry.affects_balance && entry.entry_date >= openingDate && entry.entry_date <= asOf).length === 0 &&
+                    <p className="text-sm text-muted-foreground">Esta cuenta aún no tiene movimientos.</p>}
+                </div>
+              </details>}
             </div>
           ))}
           {!loading && accountRows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No hay cuentas para mostrar.</p>}
-          {!loading && <div className="flex flex-wrap items-center justify-between gap-2 border-t pt-4 text-sm">
-            <span>Saldo real reportado: <strong>{currency(reportedTotal)}</strong></span>
-            <span>{variance == null
-              ? `Falta reportar el saldo real de ${accountsNeedingReport} cuenta(s) para confirmar la diferencia total.`
-              : <>Diferencia total (esperado − real): <strong className={Math.abs(variance) < 0.01 ? "text-green-700" : "text-destructive"}>{currency(variance)}</strong></>}
-            </span>
+          {!loading && <div className="grid gap-3 border-t pt-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
+            <p>Saldo real reportado efectivo: <strong>{currency(cashReported)}</strong></p>
+            <p>Saldo real reportado cuentas: <strong>{currency(bankReported)}</strong></p>
+            <p>Saldo que debe haber en efectivo: <strong>{currency(cashExpected)}</strong></p>
+            <p>Saldo que debe haber en cuentas: <strong>{currency(bankExpected)}</strong></p>
+            <p>Diferencia efectivo: <strong className={cashVariance == null ? "text-amber-700" : Math.abs(cashVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+              {cashVariance == null ? "Pendiente de reportar" : currency(cashVariance)}
+            </strong></p>
+            <p>Diferencia cuentas: <strong className={bankVariance == null ? "text-amber-700" : Math.abs(bankVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+              {bankVariance == null ? "Pendiente de reportar" : currency(bankVariance)}
+            </strong></p>
+            {accountsNeedingReport > 0 && <p className="text-amber-800 sm:col-span-2 lg:col-span-3">
+              Falta reportar el saldo real de {accountsNeedingReport} cuenta(s) para confirmar las diferencias.
+            </p>}
           </div>}
         </CardContent>
       </Card>
@@ -320,6 +420,46 @@ export function TreasuryPage() {
           </div>
         </DialogContent>
       </Dialog>
+      <Dialog open={Boolean(movementAccount)} onOpenChange={(open) => { if (!open) setMovementAccount(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar movimiento · {movementAccount?.name}</DialogTitle></DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1.5 text-sm">Tipo de movimiento
+              <Select value={movementForm.direction} onValueChange={(direction) => setMovementForm({ ...movementForm, direction })}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="inflow">Entrada</SelectItem><SelectItem value="outflow">Salida</SelectItem></SelectContent>
+              </Select>
+            </label>
+            <label className="block space-y-1.5 text-sm">Concepto<Input value={movementForm.description} onChange={(event) => setMovementForm({ ...movementForm, description: event.target.value })} /></label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1.5 text-sm">Importe<Input type="number" min="0.01" step="0.01" value={movementForm.amount} onChange={(event) => setMovementForm({ ...movementForm, amount: event.target.value })} /></label>
+              <label className="space-y-1.5 text-sm">Fecha<Input type="date" value={movementForm.movement_date} onChange={(event) => setMovementForm({ ...movementForm, movement_date: event.target.value })} /></label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setMovementAccount(null)}>Cancelar</Button>
+              <Button disabled={savingMovement} onClick={() => void createMovement()}>{savingMovement ? "Guardando..." : "Registrar movimiento"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(accountToDelete)} onOpenChange={(open) => { if (!open) setAccountToDelete(null); }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Eliminar cuenta bancaria</DialogTitle>
+            <DialogDescription>
+              Si la cuenta ya se utilizó, se inhabilitará para nuevas transacciones y conservará sus movimientos.
+            </DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <p className="text-sm font-medium">{accountToDelete?.name}</p>
+            <label className="block space-y-1.5 text-sm">Clave de acceso<Input type="password" autoComplete="current-password" value={accessCode} onChange={(event) => setAccessCode(event.target.value)} /></label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setAccountToDelete(null)}>Cancelar</Button>
+              <Button variant="destructive" disabled={deletingAccount} onClick={() => void deleteAccount()}>{deletingAccount ? "Verificando..." : "Confirmar"}</Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -338,7 +478,7 @@ export function JournalPage() {
     try {
       const [loadedEntries, accountResult] = await Promise.all([
         loadJournalEntries(),
-        supabase.from("financial_accounts").select("*").eq("active", true).order("name"),
+        supabase.from("financial_accounts").select("*").order("name"),
       ]);
       if (accountResult.error) throw accountResult.error;
       setEntries(loadedEntries);
@@ -373,7 +513,8 @@ export function JournalPage() {
   const assignEntry = async (entry: JournalEntry, accountCode: string) => {
     const accountId = accountCode === "default" ? null : accountCode;
     const { error } = await supabase.from(sourceTables[entry.source_type])
-      .update({ financial_account_id: accountId }).eq("id", entry.source_id);
+      .update(entry.source_type === "manual_movement" ? { account_id: accountId } : { financial_account_id: accountId })
+      .eq("id", entry.source_id);
     if (error) {
       toast({ title: "No se pudo asignar el movimiento a la cuenta", description: error.message, variant: "destructive" });
       return;
@@ -419,13 +560,13 @@ export function JournalPage() {
                   <td className="px-2 py-3">{methodLabels[entry.payment_method] || entry.payment_method}</td>
                   <td className="px-2 py-3"><Badge variant={entry.affects_balance ? "secondary" : "outline"}>{entry.affects_balance ? "Pagado" : "Pendiente · no afecta saldo"}</Badge></td>
                   <td className="px-2 py-3">
-                    {entry.affects_balance ? <Select value={entry.account_id || "default"} onValueChange={(value) => void assignEntry(entry, value)}>
+                    {entry.affects_balance && (entry.account_id == null || accounts.some((account) => account.code === entry.account_id && account.active)) ? <Select value={entry.account_id || "default"} onValueChange={(value) => void assignEntry(entry, value)}>
                       <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
                       <SelectContent>
-                        <SelectItem value="default">Según forma de pago</SelectItem>
-                        {accounts.map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}
+                        {entry.source_type !== "manual_movement" && <SelectItem value="default">Según forma de pago</SelectItem>}
+                        {accounts.filter((account) => account.active).map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}
                       </SelectContent>
-                    </Select> : <span className="text-muted-foreground">—</span>}
+                    </Select> : <span className="text-muted-foreground">{entry.affects_balance ? "Cuenta inhabilitada" : "—"}</span>}
                     {entry.affects_balance && <span className="mt-1 block text-xs text-muted-foreground">{accountName(entry.account_id)}</span>}
                   </td>
                   <td className={`px-2 py-3 text-right font-medium ${Number(entry.amount) < 0 ? "text-destructive" : ""}`}>{currency(entry.amount)}</td>

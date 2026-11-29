@@ -15,3 +15,5 @@ Para habilitar el inventario de activos fijos, ejecuta [`shemasbase2.sql`](./she
 Si faltan objetos de cotizaciones en Supabase, ejecuta las migraciones de [`migrations/`](./migrations) en Supabase > SQL Editor y en orden cronológico. Estas crean la función de numeración, las tablas de cotizaciones y actualizan la caché del esquema.
 
 Para habilitar la conciliación de caja y bancos y el libro diario, ejecuta [`20261128_financial_treasury_journal.sql`](./migrations/20261128_financial_treasury_journal.sql) en Supabase > SQL Editor. La vista del diario incluye los movimientos históricos existentes sin copiarlos ni duplicarlos. Registra las cuentas bancarias y asigna los pagos transferidos desde el libro diario para separar sus saldos.
+
+Para registrar movimientos manuales por cuenta y administrar la baja segura de bancos, ejecuta [`20261129_treasury_account_movements.sql`](./migrations/20261129_treasury_account_movements.sql) después de la migración anterior.

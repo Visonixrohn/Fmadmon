@@ -14,6 +14,7 @@ import {
 import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
+import { BankAccountField } from "@/components/bank-account-field";
 import { Eye, FilePlus2, Pencil, Printer, Trash2 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { Link } from "wouter";
@@ -248,6 +249,7 @@ export function WebOrdersPage() {
   const [statusFilter, setStatusFilter] = useState("all");
   const [orderSearch, setOrderSearch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentAccountId, setPaymentAccountId] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("paid");
   const [loading, setLoading] = useState(true);
   const [workingId, setWorkingId] = useState<string | null>(null);
@@ -277,12 +279,27 @@ export function WebOrdersPage() {
   };
 
   const complete = async (order: any) => {
+    if (["transfer", "card"].includes(paymentMethod) && !paymentAccountId) {
+      toast({ title: "Selecciona la cuenta bancaria para este cobro", variant: "destructive" });
+      return;
+    }
     setWorkingId(order.id);
-    const { error } = await supabase.rpc("complete_web_order", {
+    const { data: saleId, error } = await supabase.rpc("complete_web_order", {
       p_order_id: order.id,
       p_payment_method: paymentMethod,
       p_payment_status: paymentStatus,
     });
+    if (!error && saleId) {
+      const { error: accountError } = await supabase.from("sales")
+        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+        .eq("id", saleId);
+      if (accountError) {
+        setWorkingId(null);
+        toast({ title: "Pedido facturado, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígelo desde el libro diario.`, variant: "destructive" });
+        await load();
+        return;
+      }
+    }
     setWorkingId(null);
     if (error) toast({ title: "No se pudo entregar el pedido", description: error.message, variant: "destructive" });
     else {
@@ -327,11 +344,12 @@ export function WebOrdersPage() {
             </Select>
           </label>
           <label className="min-w-44 space-y-1.5 text-sm">Método al entregar
-            <Select value={paymentMethod} onValueChange={setPaymentMethod}>
+            <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}>
               <SelectTrigger><SelectValue /></SelectTrigger>
               <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent>
             </Select>
           </label>
+          {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
           <label className="min-w-44 space-y-1.5 text-sm">Cobro al entregar
             <Select value={paymentStatus} onValueChange={setPaymentStatus}>
               <SelectTrigger><SelectValue /></SelectTrigger>
@@ -892,6 +910,7 @@ export function SalesPage() {
   const [customer, setCustomer] = useState("");
   const [phone, setPhone] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
+  const [paymentAccountId, setPaymentAccountId] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("paid");
   const [selectedProduct, setSelectedProduct] = useState("");
   const [quantity, setQuantity] = useState("1");
@@ -987,9 +1006,13 @@ export function SalesPage() {
       toast({ title: "Agrega al menos un producto a la factura", variant: "destructive" });
       return;
     }
+    if (["transfer", "card"].includes(paymentMethod) && !paymentAccountId) {
+      toast({ title: "Selecciona la cuenta bancaria para este cobro", variant: "destructive" });
+      return;
+    }
     setSaving(true);
     if (reservation) {
-      const { error } = await supabase.rpc("complete_manual_reservation", {
+      const { data: saleId, error } = await supabase.rpc("complete_manual_reservation", {
         p_reservation_id: reservation.id,
         p_customer_name: customer.trim() || reservation.customer_name,
         p_customer_phone: phone.trim() || null,
@@ -1001,6 +1024,24 @@ export function SalesPage() {
       if (error) {
         toast({ title: "No se pudo emitir la factura de la reservación", description: error.message, variant: "destructive" });
         return;
+      }
+      if (saleId) {
+        const { error: accountError } = await supabase.from("sales")
+          .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+          .eq("id", saleId);
+        if (accountError) {
+          setSaving(false);
+          toast({ title: "Factura emitida, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígelo desde el libro diario.`, variant: "destructive" });
+          setCart([]);
+          setReservation(null);
+          setNewInvoiceOpen(false);
+          setConfirmReservationSaleOpen(false);
+          const currentUrl = new URL(window.location.href);
+          currentUrl.searchParams.delete("reservation_id");
+          window.history.replaceState(null, "", currentUrl);
+          await load(null);
+          return;
+        }
       }
       toast({ title: "Factura emitida y reservación completada" });
       setCart([]);
@@ -1025,6 +1066,26 @@ export function SalesPage() {
       toast({ title: "No se pudo guardar la factura", description: error.message, variant: "destructive" });
       return;
     }
+    if (saleId) {
+      const { error: accountError } = await supabase.from("sales")
+        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+        .eq("id", saleId);
+      if (accountError) {
+        setSaving(false);
+        toast({
+          title: "Borrador guardado, pero no se asignó la cuenta bancaria",
+          description: `${accountError.message} Emítelo y asígnale una cuenta desde el libro diario.`,
+          variant: "destructive",
+        });
+        setCart([]);
+        setCustomer("");
+        setPhone("");
+        setPaymentAccountId("");
+        setNewInvoiceOpen(false);
+        await load();
+        return;
+      }
+    }
     if (issue) {
       const { error: issueError } = await supabase.rpc("issue_sales_order", { p_sale_id: saleId });
       if (issueError) {
@@ -1036,7 +1097,7 @@ export function SalesPage() {
     }
     setSaving(false);
     toast({ title: issue ? "Comprobante emitido" : "Borrador guardado" });
-    setCart([]); setCustomer(""); setPhone("");
+    setCart([]); setCustomer(""); setPhone(""); setPaymentAccountId("");
     setNewInvoiceOpen(false);
     await load();
   };
@@ -1064,8 +1125,9 @@ export function SalesPage() {
             <label className="space-y-1.5 text-sm">Cliente<Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Cliente general" /></label>
             <label className="space-y-1.5 text-sm">Teléfono<Input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
             <label className="space-y-1.5 text-sm">Método de pago
-              <Select value={paymentMethod} onValueChange={setPaymentMethod}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select>
+              <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select>
             </label>
+            {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
             <label className="space-y-1.5 text-sm">Estado de pago
               <Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select>
             </label>
@@ -1182,7 +1244,7 @@ export function FinancePage() {
   const [loading, setLoading] = useState(true);
   const [incomeDialogOpen, setIncomeDialogOpen] = useState(false);
   const [savingIncome, setSavingIncome] = useState(false);
-  const [incomeForm, setIncomeForm] = useState({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash" });
+  const [incomeForm, setIncomeForm] = useState({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash", financial_account_id: "" });
 
   const load = async () => {
     setLoading(true);
@@ -1284,7 +1346,8 @@ export function FinancePage() {
   );
 
   const saveIncome = async () => {
-    if (!incomeForm.concept.trim() || Number(incomeForm.amount) <= 0 || !incomeForm.income_date) {
+    if (!incomeForm.concept.trim() || Number(incomeForm.amount) <= 0 || !incomeForm.income_date ||
+        (["transfer", "card"].includes(incomeForm.payment_method) && !incomeForm.financial_account_id)) {
       toast({ title: "Completa concepto, monto y fecha válidos", variant: "destructive" });
       return;
     }
@@ -1296,6 +1359,7 @@ export function FinancePage() {
       income_date: incomeForm.income_date,
       payment_status: incomeForm.payment_status,
       payment_method: incomeForm.payment_method,
+      financial_account_id: incomeForm.financial_account_id || null,
       paid_at: paid ? new Date().toISOString() : null,
     });
     setSavingIncome(false);
@@ -1305,7 +1369,7 @@ export function FinancePage() {
     }
     toast({ title: "Ingreso adicional registrado" });
     setIncomeDialogOpen(false);
-    setIncomeForm({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash" });
+    setIncomeForm({ concept: "", amount: "", income_date: today(), payment_status: "paid", payment_method: "cash", financial_account_id: "" });
     await load();
   };
 
@@ -1365,7 +1429,8 @@ export function FinancePage() {
         <div className="space-y-3">
           <label className="space-y-1.5 text-sm">Concepto<Input value={incomeForm.concept} onChange={(e) => setIncomeForm({ ...incomeForm, concept: e.target.value })} /></label>
           <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Monto<Input type="number" min="0.01" step="0.01" value={incomeForm.amount} onChange={(e) => setIncomeForm({ ...incomeForm, amount: e.target.value })} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={incomeForm.income_date} onChange={(e) => setIncomeForm({ ...incomeForm, income_date: e.target.value })} /></label></div>
-          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Estado<Select value={incomeForm.payment_status} onValueChange={(payment_status) => setIncomeForm({ ...incomeForm, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Recibido</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={incomeForm.payment_method} onValueChange={(payment_method) => setIncomeForm({ ...incomeForm, payment_method })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          <div className="grid grid-cols-2 gap-3"><label className="space-y-1.5 text-sm">Estado<Select value={incomeForm.payment_status} onValueChange={(payment_status) => setIncomeForm({ ...incomeForm, payment_status })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Recibido</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label><label className="space-y-1.5 text-sm">Forma de pago<Select value={incomeForm.payment_method} onValueChange={(payment_method) => setIncomeForm({ ...incomeForm, payment_method, financial_account_id: ["transfer", "card"].includes(payment_method) ? incomeForm.financial_account_id : "" })}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select></label></div>
+          {["transfer", "card"].includes(incomeForm.payment_method) && <BankAccountField value={incomeForm.financial_account_id} onChange={(financial_account_id) => setIncomeForm({ ...incomeForm, financial_account_id })} />}
           <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setIncomeDialogOpen(false)}>Cancelar</Button><Button disabled={savingIncome} onClick={saveIncome}>{savingIncome ? "Guardando..." : "Guardar ingreso"}</Button></div>
         </div>
       </DialogContent></Dialog>

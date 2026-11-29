@@ -6,6 +6,7 @@ import { Input } from "@/components/ui/input";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
+import { BankAccountField } from "@/components/bank-account-field";
 import { loadBatchStock, webProductImageUrl } from "@/pages/operational-pages";
 import { Link } from "wouter";
 
@@ -321,6 +322,7 @@ export function CollectionRemindersPage() {
   const [reminders, setReminders] = useState<any[]>([]);
   const [pendingSales, setPendingSales] = useState<any[]>([]);
   const [paymentMethodsBySale, setPaymentMethodsBySale] = useState<Record<string, string>>({});
+  const [paymentAccountsBySale, setPaymentAccountsBySale] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("pending");
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ReminderForm>(emptyReminder());
@@ -345,11 +347,28 @@ export function CollectionRemindersPage() {
   useEffect(() => { load(); }, []);
 
   const markSalePaid = async (sale: any) => {
+    const method = paymentMethodsBySale[sale.id] || sale.payment_method || "cash";
+    const accountId = paymentAccountsBySale[sale.id] || "";
+    if (["transfer", "card"].includes(method) && !accountId) {
+      toast({ title: "Selecciona la cuenta bancaria donde se recibió el pago", variant: "destructive" });
+      return;
+    }
     setWorkingSale(sale.id);
     const { error } = await supabase.rpc("mark_sale_paid", {
       p_sale_id: sale.id,
-      p_payment_method: paymentMethodsBySale[sale.id] || sale.payment_method || "cash",
+      p_payment_method: method,
     });
+    if (!error) {
+      const { error: accountError } = await supabase.from("sales")
+        .update({ financial_account_id: ["transfer", "card"].includes(method) ? accountId : null })
+        .eq("id", sale.id);
+      if (accountError) {
+        setWorkingSale(null);
+        toast({ title: "Cobro registrado, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígelo desde el libro diario.`, variant: "destructive" });
+        await load();
+        return;
+      }
+    }
     setWorkingSale(null);
     if (error) toast({ title: "No se pudo registrar el cobro", description: error.message, variant: "destructive" });
     else {
@@ -413,7 +432,10 @@ export function CollectionRemindersPage() {
                 <strong>{currency(sale.total)}</strong>
                 <Select
                   value={paymentMethodsBySale[sale.id] || sale.payment_method || "cash"}
-                  onValueChange={(value) => setPaymentMethodsBySale((current) => ({ ...current, [sale.id]: value }))}
+                  onValueChange={(value) => {
+                    setPaymentMethodsBySale((current) => ({ ...current, [sale.id]: value }));
+                    if (!["transfer", "card"].includes(value)) setPaymentAccountsBySale((current) => ({ ...current, [sale.id]: "" }));
+                  }}
                 >
                   <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
                   <SelectContent>
@@ -423,6 +445,10 @@ export function CollectionRemindersPage() {
                     <SelectItem value="other">Otro</SelectItem>
                   </SelectContent>
                 </Select>
+                {["transfer", "card"].includes(paymentMethodsBySale[sale.id] || sale.payment_method || "cash") && <BankAccountField
+                  value={paymentAccountsBySale[sale.id] || ""}
+                  onChange={(value) => setPaymentAccountsBySale((current) => ({ ...current, [sale.id]: value }))}
+                />}
                 <Button size="sm" disabled={workingSale === sale.id} onClick={() => markSalePaid(sale)}>
                   {workingSale === sale.id ? "Registrando..." : "Marcar cobrado"}
                 </Button>
