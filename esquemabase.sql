@@ -918,8 +918,10 @@ create table if not exists public.suppliers (
   name text not null check (length(btrim(name)) > 0),
   rtn text,
   phone text,
+  email text,
   location text,
   website text,
+  bank_account_numbers text,
   created_at timestamptz not null default now(),
   updated_at timestamptz not null default now()
 );
@@ -930,6 +932,8 @@ create table if not exists public.purchases (
   purchase_number text not null unique,
   supplier_name text not null default 'Proveedor general',
   supplier_id uuid references public.suppliers(id) on delete set null,
+  supplier_invoice_number text,
+  notes text,
   purchase_date date not null default current_date,
   payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
   payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'card', 'other')),

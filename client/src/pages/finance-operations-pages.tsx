@@ -3,6 +3,7 @@ import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
@@ -24,11 +25,13 @@ type Supplier = {
   name: string;
   rtn: string | null;
   phone: string | null;
+  email: string | null;
   location: string | null;
   website: string | null;
+  bank_account_numbers: string | null;
 };
-type SupplierForm = { name: string; rtn: string; phone: string; location: string; website: string };
-const emptySupplier = (): SupplierForm => ({ name: "", rtn: "", phone: "", location: "", website: "" });
+type SupplierForm = { name: string; rtn: string; phone: string; email: string; location: string; website: string; bank_account_numbers: string };
+const emptySupplier = (): SupplierForm => ({ name: "", rtn: "", phone: "", email: "", location: "", website: "", bank_account_numbers: "" });
 const newPurchaseItem = (): PurchaseItemDraft => ({ item_type: "materials", item_id: "", quantity: "", total_cost: "" });
 
 function supplierWebsiteUrl(value: string | null | undefined) {
@@ -57,8 +60,8 @@ export function SuppliersPage() {
   const load = async () => {
     setLoading(true);
     const [supplierResult, purchaseResult] = await Promise.all([
-      supabase.from("suppliers").select("id,name,rtn,phone,location,website").order("name"),
-      supabase.from("purchases").select("id,supplier_id,purchase_number,supplier_name,purchase_date,total,payment_status,purchase_items(item_name,quantity,unit_label,line_total)").order("purchase_date", { ascending: false }).limit(1000),
+      supabase.from("suppliers").select("id,name,rtn,phone,email,location,website,bank_account_numbers").order("name"),
+      supabase.from("purchases").select("id,supplier_id,purchase_number,supplier_invoice_number,notes,supplier_name,purchase_date,total,payment_status,purchase_items(item_name,quantity,unit_label,line_total)").order("purchase_date", { ascending: false }).limit(1000),
     ]);
     const error = supplierResult.error || purchaseResult.error;
     if (error) toast({ title: "No se pudieron cargar proveedores", description: error.message, variant: "destructive" });
@@ -76,8 +79,10 @@ export function SuppliersPage() {
       name: supplier.name,
       rtn: supplier.rtn || "",
       phone: supplier.phone || "",
+      email: supplier.email || "",
       location: supplier.location || "",
       website: supplier.website || "",
+      bank_account_numbers: supplier.bank_account_numbers || "",
     } : emptySupplier());
     setDialogOpen(true);
   };
@@ -92,8 +97,10 @@ export function SuppliersPage() {
       name: form.name.trim(),
       rtn: form.rtn.trim() || null,
       phone: form.phone.trim() || null,
+      email: form.email.trim() || null,
       location: form.location.trim() || null,
       website: form.website.trim() || null,
+      bank_account_numbers: form.bank_account_numbers.trim() || null,
     };
     const result = editing
       ? await supabase.from("suppliers").update(payload).eq("id", editing.id)
@@ -120,7 +127,7 @@ export function SuppliersPage() {
   };
 
   const visible = suppliers.filter((supplier) =>
-    [supplier.name, supplier.rtn, supplier.phone, supplier.location]
+    [supplier.name, supplier.rtn, supplier.phone, supplier.email, supplier.location, supplier.bank_account_numbers]
       .some((value) => String(value || "").toLowerCase().includes(query.trim().toLowerCase())),
   );
   const selectedPurchases = selected ? purchases.filter((purchase) => purchase.supplier_id === selected.id) : [];
@@ -133,7 +140,7 @@ export function SuppliersPage() {
       </div>
       <div className="relative max-w-lg">
         <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
-        <Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre, RTN, teléfono o ubicación..." aria-label="Buscar proveedores" />
+        <Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre, RTN, teléfono, email o ubicación..." aria-label="Buscar proveedores" />
       </div>
       {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Cargando proveedores...</p> : visible.length === 0 ? (
         <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">{suppliers.length ? "No hay proveedores que coincidan." : "Aún no hay proveedores registrados."}</CardContent></Card>
@@ -147,6 +154,8 @@ export function SuppliersPage() {
                 <h2 className="font-semibold">{supplier.name}</h2>
                 <p className="text-sm text-muted-foreground">{supplier.rtn ? `RTN: ${supplier.rtn}` : "Sin RTN"}{supplier.phone ? ` · ${supplier.phone}` : ""}</p>
                 {supplier.location && <p className="text-sm text-muted-foreground">{supplier.location}</p>}
+                {supplier.email && <p className="text-sm text-muted-foreground">{supplier.email}</p>}
+                {supplier.bank_account_numbers && <p className="text-sm text-muted-foreground">Cuentas: {supplier.bank_account_numbers}</p>}
               </div>
               <Button size="sm" variant="outline" onClick={() => setSelected(supplier)}>Compras ({count})</Button>
               {website && <Button size="sm" variant="outline" asChild><a href={website} target="_blank" rel="noopener noreferrer">Ir al sitio<ArrowUpRight className="ml-1 h-4 w-4" /></a></Button>}
@@ -170,11 +179,17 @@ export function SuppliersPage() {
             <label className="space-y-1.5 text-sm">Teléfono
               <Input value={form.phone || ""} onChange={(event) => setForm({ ...form, phone: event.target.value })} />
             </label>
+            <label className="space-y-1.5 text-sm sm:col-span-2">Email (opcional)
+              <Input type="email" value={form.email} onChange={(event) => setForm({ ...form, email: event.target.value })} placeholder="correo@proveedor.com" />
+            </label>
             <label className="space-y-1.5 text-sm sm:col-span-2">Ubicación
               <Input value={form.location || ""} onChange={(event) => setForm({ ...form, location: event.target.value })} />
             </label>
             <label className="space-y-1.5 text-sm sm:col-span-2">Sitio web
               <Input value={form.website || ""} onChange={(event) => setForm({ ...form, website: event.target.value })} placeholder="https://ejemplo.com" />
+            </label>
+            <label className="space-y-1.5 text-sm sm:col-span-2">Números de cuenta bancaria (opcional)
+              <Textarea value={form.bank_account_numbers} onChange={(event) => setForm({ ...form, bank_account_numbers: event.target.value })} placeholder="Puedes registrar más de una cuenta, separadas por línea" />
             </label>
           </div>
           <div className="flex justify-end gap-2">
@@ -190,8 +205,9 @@ export function SuppliersPage() {
           {selectedPurchases.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay compras vinculadas a este proveedor.</p> : (
             <div className="space-y-3">
               {selectedPurchases.map((purchase) => <div key={purchase.id} className="rounded-lg border p-3">
-                <div className="flex justify-between gap-3"><strong>{purchase.purchase_number}</strong><strong>{currency(purchase.total)}</strong></div>
+                <div className="flex justify-between gap-3"><div><strong>{purchase.purchase_number}</strong>{purchase.supplier_invoice_number && <p className="text-sm text-muted-foreground">Factura: {purchase.supplier_invoice_number}</p>}</div><strong>{currency(purchase.total)}</strong></div>
                 <p className="text-sm text-muted-foreground">{purchase.purchase_date} · {purchase.payment_status === "paid" ? "Pagada" : "Pendiente"}</p>
+                {purchase.notes && <p className="mt-2 text-sm"><strong>Nota:</strong> {purchase.notes}</p>}
                 {(purchase.purchase_items || []).map((item: any) => <p key={item.item_name} className="mt-1 flex justify-between gap-3 text-sm"><span>{item.item_name} × {item.quantity} {item.unit_label}</span><span>{currency(item.line_total)}</span></p>)}
               </div>)}
             </div>
@@ -213,6 +229,8 @@ export function PurchasesPage() {
   const [open, setOpen] = useState(false);
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [supplier, setSupplier] = useState("");
+  const [supplierInvoiceNumber, setSupplierInvoiceNumber] = useState("");
+  const [purchaseNotes, setPurchaseNotes] = useState("");
   const [purchaseDate, setPurchaseDate] = useState(today());
   const [paymentStatus, setPaymentStatus] = useState("paid");
   const [paymentMethod, setPaymentMethod] = useState("cash");
@@ -232,7 +250,7 @@ export function PurchasesPage() {
       supabase.from("materials").select("id,name,unit,unit_cost").order("name"),
       supabase.from("indirects").select("id,name,measure_unit,unit_cost").order("name"),
       supabase.from("utensils").select("id,name,useful_life,cost").order("name"),
-      supabase.from("suppliers").select("id,name,rtn,phone,location,website").order("name"),
+      supabase.from("suppliers").select("id,name,rtn,phone,email,location,website,bank_account_numbers").order("name"),
     ]);
     const error = purchaseResult.error || materialResult.error || indirectResult.error || utensilResult.error || suppliersResult.error;
     if (error) toast({ title: "No se pudieron cargar las compras", description: error.message, variant: "destructive" });
@@ -267,6 +285,10 @@ export function PurchasesPage() {
   };
 
   const save = async () => {
+    if (!supplierInvoiceNumber.trim()) {
+      toast({ title: "Ingresa el número de factura del proveedor", variant: "destructive" });
+      return;
+    }
     if (["transfer", "card"].includes(paymentMethod) && !paymentAccountId) {
       toast({ title: "Selecciona la cuenta bancaria que recibirá o pagará el dinero", variant: "destructive" });
       return;
@@ -307,13 +329,19 @@ export function PurchasesPage() {
     }
     if (purchase?.id) {
       const { error: supplierError } = await supabase.from("purchases")
-        .update({ supplier_id: selectedSupplier?.id || null })
+        .update({
+          supplier_id: selectedSupplier?.id || null,
+          supplier_invoice_number: supplierInvoiceNumber.trim() || null,
+          notes: purchaseNotes.trim() || null,
+        })
         .eq("id", purchase.id);
       if (supplierError) {
-        toast({ title: "Compra guardada, pero no se vinculó al proveedor", description: supplierError.message, variant: "destructive" });
+        toast({ title: "Compra guardada, pero no se guardaron sus datos adicionales", description: supplierError.message, variant: "destructive" });
         setOpen(false);
         setSupplier("");
         setSupplierId("");
+        setSupplierInvoiceNumber("");
+        setPurchaseNotes("");
         setPaymentAccountId("");
         setLines([newPurchaseItem()]);
         await load();
@@ -328,6 +356,8 @@ export function PurchasesPage() {
           setOpen(false);
           setSupplier("");
           setSupplierId("");
+          setSupplierInvoiceNumber("");
+          setPurchaseNotes("");
           setPaymentAccountId("");
           setLines([newPurchaseItem()]);
           await load();
@@ -336,7 +366,7 @@ export function PurchasesPage() {
       }
     }
     toast({ title: "Compra registrada; costos e inventarios actualizados", description: currency(total) });
-    setOpen(false); setSupplier(""); setSupplierId(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setPaymentAccountId(""); setLines([newPurchaseItem()]);
+    setOpen(false); setSupplier(""); setSupplierId(""); setSupplierInvoiceNumber(""); setPurchaseNotes(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setPaymentAccountId(""); setLines([newPurchaseItem()]);
     await load();
   };
 
@@ -432,9 +462,14 @@ export function PurchasesPage() {
         {loading ? <p className="text-sm text-muted-foreground">Cargando compras...</p> : purchases.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay compras registradas.</p> : purchases.map((purchase) => (
           <div key={purchase.id} className="rounded-lg border p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><p className="font-semibold">{purchase.purchase_number} · {suppliers.find((item) => item.id === purchase.supplier_id)?.name || purchase.supplier_name}</p><p className="text-sm text-muted-foreground">{purchase.purchase_date} · {methodLabels[purchase.payment_method] || purchase.payment_method}</p></div>
+              <div>
+                <p className="font-semibold">{purchase.purchase_number} · {suppliers.find((item) => item.id === purchase.supplier_id)?.name || purchase.supplier_name}</p>
+                {purchase.supplier_invoice_number && <p className="text-sm text-muted-foreground">Factura del proveedor: {purchase.supplier_invoice_number}</p>}
+                <p className="text-sm text-muted-foreground">{purchase.purchase_date} · {methodLabels[purchase.payment_method] || purchase.payment_method}</p>
+              </div>
               <div className="text-right"><p className="font-bold">{currency(purchase.total)}</p><p className={`text-xs ${purchase.payment_status === "paid" ? "text-green-700" : "text-amber-700"}`}>{purchase.payment_status === "paid" ? "Pagada" : "Pendiente"}</p></div>
             </div>
+            {purchase.notes && <p className="mb-3 text-sm text-muted-foreground"><strong>Nota:</strong> {purchase.notes}</p>}
             <div className="my-3 space-y-1 border-y py-3">{(purchase.purchase_items || []).map((item: any) => <p key={item.id} className="flex justify-between gap-3 text-sm"><span>{item.item_name} · {item.quantity} {item.unit_label} × {currency(item.unit_cost)}</span><strong>{currency(item.line_total)}</strong></p>)}</div>
             <div className="flex justify-end gap-2">
               {purchase.payment_status === "pending" && <Button size="sm" variant="secondary" disabled={workingId === purchase.id} onClick={() => setPendingPayment({ id: purchase.id, method: "cash", accountId: "" })}>Marcar pagada</Button>}
@@ -459,11 +494,17 @@ export function PurchasesPage() {
             <Input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Proveedor general" />
           </label>}
           {supplierId && <p className="self-end text-sm text-muted-foreground">{suppliers.find((item) => item.id === supplierId)?.rtn ? `RTN: ${suppliers.find((item) => item.id === supplierId)?.rtn}` : "Proveedor guardado"}</p>}
+          <label className="space-y-1.5 text-sm">Número de factura *
+            <Input value={supplierInvoiceNumber} onChange={(event) => setSupplierInvoiceNumber(event.target.value)} placeholder="Número de factura del proveedor" />
+          </label>
           <label className="space-y-1.5 text-sm">Fecha<Input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} /></label>
           <label className="space-y-1.5 text-sm">Estado de pago<Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagada</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label>
           <label className="space-y-1.5 text-sm">Forma de pago<Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label>
           {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
         </div>
+        <label className="block space-y-1.5 text-sm">Comentario o nota adicional (opcional)
+          <Textarea value={purchaseNotes} onChange={(event) => setPurchaseNotes(event.target.value)} placeholder="Información adicional sobre esta compra" />
+        </label>
         <div className="space-y-3">
           <div className="flex items-center justify-between"><h3 className="font-semibold">Artículos</h3><Button size="sm" variant="outline" onClick={() => setLines([...lines, newPurchaseItem()])}>Agregar línea</Button></div>
           {lines.map((line, index) => (
