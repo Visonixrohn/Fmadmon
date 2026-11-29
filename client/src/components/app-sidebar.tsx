@@ -49,13 +49,13 @@ const groups: { title: string; items: NavItem[] }[] = [
     { title: "Balance General", url: "/contabilidad/balance-general", icon: Landmark },
   ] },
   { title: "Comercial", items: [
-    { title: "Pedidos web", url: "/comercial/pedidos-web", icon: Globe },
     { title: "Reservaciones", url: "/comercial/reservaciones", icon: CalendarClock },
     { title: "Pedidos a crear", url: "/comercial/pedidos-crear", icon: PencilRuler },
     { title: "Consignaciones", url: "/consignaciones", icon: Store },
     { title: "Venta y promoción", url: "/comercial/promocion", icon: Megaphone },
   ] },
-  { title: "Administración", items: [
+  { title: "Comercio web", items: [
+    { title: "Pedidos web", url: "/comercial/pedidos-web", icon: Globe },
     { title: "Productos web", url: "/administracion/productos-web", icon: PanelsTopLeft },
     { title: "Configuración web", url: "/administracion/configuracion-web", icon: Settings },
   ] },

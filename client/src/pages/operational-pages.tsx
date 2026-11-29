@@ -18,6 +18,12 @@ import { BankAccountField } from "@/components/bank-account-field";
 import { Eye, FilePlus2, Pencil, Printer, Trash2 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { Link } from "wouter";
+import {
+  fetchPrintBranding,
+  getBusinessLogoUrl,
+  getBusinessName,
+  type PrintBranding,
+} from "@/lib/factura-print";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -897,13 +903,19 @@ export function ProductionPage() {
 
 type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
 
-function InternalReceipt({ sale }: { sale: any }) {
+function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBranding | null }) {
+  const businessName = getBusinessName(null, branding);
+  const logoUrl = getBusinessLogoUrl(branding);
   return (
     <div style={{ width: "816px", minHeight: "1056px", margin: "0 auto", background: "white", padding: "36px 40px 28px", fontFamily: "Arial, Helvetica, sans-serif", fontSize: "12px", color: "#000", boxSizing: "border-box", display: "flex", flexDirection: "column" }}>
       <style>{`@page { size: letter portrait; margin: 10mm 12mm; } @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`}</style>
       <div style={{ textAlign: "center", marginBottom: "20px" }}>
-        <div style={{ width: "90px", height: "90px", margin: "0 auto", borderRadius: "50%", background: "#fef3c7", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "34px" }}>🧼</div>
-        <p style={{ fontWeight: "bold", fontSize: "15px", marginTop: "6px", letterSpacing: "1px", textTransform: "uppercase" }}>FRAGANCIA Y MIEL</p>
+        <img
+          src={logoUrl}
+          alt={businessName}
+          style={{ width: "90px", height: "90px", objectFit: "contain", display: "block", margin: "0 auto" }}
+        />
+        <p style={{ fontWeight: "bold", fontSize: "15px", marginTop: "6px", letterSpacing: "1px", textTransform: "uppercase" }}>{businessName}</p>
       </div>
       <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "24px" }}>
         <div style={{ maxWidth: "280px" }}>
@@ -915,7 +927,7 @@ function InternalReceipt({ sale }: { sale: any }) {
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
           <p style={{ fontSize: "24px", fontWeight: "bold", color: "#1a56db" }}>FACTURA</p>
-          <p style={{ fontWeight: "bold" }}>FRAGANCIA Y MIEL</p>
+          <p style={{ fontWeight: "bold" }}>{businessName}</p>
         </div>
       </div>
       <hr />
@@ -973,6 +985,7 @@ export function SalesPage() {
   const [saving, setSaving] = useState(false);
   const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
   const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
+  const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
 
   const printReceipt = useReactToPrint({
@@ -1024,6 +1037,18 @@ export function SalesPage() {
   };
 
   useEffect(() => { load(); }, []);
+
+  useEffect(() => {
+    let active = true;
+    void fetchPrintBranding()
+      .then((branding) => {
+        if (active) setPrintBranding(branding);
+      })
+      .catch(() => {
+        if (active) setPrintBranding(null);
+      });
+    return () => { active = false; };
+  }, []);
 
   const priceFor = (line: CartLine) => {
     const recipe = recipes.find((item) => item.id === line.recipe_id);
@@ -1263,7 +1288,7 @@ export function SalesPage() {
           <DialogHeader><DialogTitle>Detalle del comprobante {selectedSale?.invoice_number}</DialogTitle></DialogHeader>
           {selectedSale && (
             <>
-            <div ref={receiptRef}><InternalReceipt sale={selectedSale} /></div>
+            <div ref={receiptRef}><InternalReceipt sale={selectedSale} branding={printBranding} /></div>
             <div className="flex justify-end">
               <Button onClick={() => printReceipt()}><Printer className="mr-2 h-4 w-4" />Reimprimir factura</Button>
             </div>
