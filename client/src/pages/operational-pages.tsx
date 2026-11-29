@@ -984,6 +984,9 @@ export function SalesPage() {
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
   const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
+  const [invoiceStep, setInvoiceStep] = useState<1 | 2 | 3>(1);
+  const [selectedProductIds, setSelectedProductIds] = useState<Record<string, boolean>>({});
+  const [selectedProductQuantities, setSelectedProductQuantities] = useState<Record<string, string>>({});
   const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
   const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
@@ -1029,6 +1032,7 @@ export function SalesPage() {
           setPhone(reserved.customer_phone || "");
           setSelectedProduct(product.id);
           setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail" }]);
+          setInvoiceStep(1);
           setNewInvoiceOpen(true);
         }
       }
@@ -1077,6 +1081,51 @@ export function SalesPage() {
       return;
     }
     setCart([...cart, line]);
+  };
+
+  const openNewInvoice = () => {
+    if (!reservation) {
+      setCustomer("");
+      setPhone("");
+      setCart([]);
+    }
+    setSelectedProductIds({});
+    setSelectedProductQuantities({});
+    setInvoiceStep(1);
+    setNewInvoiceOpen(true);
+  };
+
+  const addSelectedLines = () => {
+    const ids = Object.entries(selectedProductIds).filter(([, selected]) => selected).map(([id]) => id);
+    if (reservation) return;
+    if (ids.length === 0) {
+      toast({ title: "Selecciona al menos un producto", variant: "destructive" });
+      return;
+    }
+
+    const nextLines: CartLine[] = [];
+    for (const id of ids) {
+      const product = products.find((item) => item.id === id);
+      const quantity = Number(selectedProductQuantities[id] || 1);
+      if (!product?.recipe_id || !Number.isInteger(quantity) || quantity <= 0) {
+        toast({ title: "Revisa las cantidades seleccionadas", variant: "destructive" });
+        return;
+      }
+      const alreadyAdded = [...cart, ...nextLines]
+        .filter((line) => line.web_product_id === product.id)
+        .reduce((sum, line) => sum + line.quantity, 0);
+      if (quantity + alreadyAdded > product.available) {
+        toast({ title: "Existencias insuficientes", description: `${product.name}: disponibles ${product.available}.`, variant: "destructive" });
+        return;
+      }
+      const line: CartLine = { recipe_id: product.recipe_id, web_product_id: product.id, quantity, price_type: priceType };
+      if (!priceFor(line)) {
+        toast({ title: `Este producto no tiene un precio configurado: ${product.name}`, variant: "destructive" });
+        return;
+      }
+      nextLines.push(line);
+    }
+    setCart((current) => [...current, ...nextLines]);
   };
 
   const save = async (issue: boolean) => {
@@ -1191,60 +1240,128 @@ export function SalesPage() {
       <PageTitle title="Facturación" description="Selecciona recetas, guarda borradores y emite comprobantes internos descontando stock al emitir.">
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" asChild><Link href="/cotizar"><FilePlus2 className="mr-2 h-4 w-4" />Crear cotización</Link></Button>
-          <Button onClick={() => setNewInvoiceOpen(true)}>Nueva factura</Button>
+          <Button onClick={openNewInvoice}>Nueva factura</Button>
         </div>
       </PageTitle>
-      <Dialog open={newInvoiceOpen} onOpenChange={setNewInvoiceOpen}>
-        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
-          <DialogHeader><DialogTitle>Nueva factura</DialogTitle></DialogHeader>
-          <div className="space-y-5">
-          {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
-          <div className="grid gap-4 sm:grid-cols-2">
-            <label className="space-y-1.5 text-sm">Cliente<Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Cliente general" /></label>
-            <label className="space-y-1.5 text-sm">Teléfono<Input value={phone} onChange={(e) => setPhone(e.target.value)} /></label>
-            <label className="space-y-1.5 text-sm">Método de pago
-              <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent></Select>
+      <Dialog open={newInvoiceOpen && invoiceStep === 1} onOpenChange={(open) => { if (!open) setNewInvoiceOpen(false); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>1. Datos del cliente</DialogTitle></DialogHeader>
+          {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es).</p>}
+          <div className="space-y-4">
+            <label className="space-y-1.5 text-sm">Nombre del cliente
+              <Input value={customer} onChange={(e) => setCustomer(e.target.value)} placeholder="Cliente general" />
             </label>
-            {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
-            <label className="space-y-1.5 text-sm">Estado de pago
-              <Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select>
+            <label className="space-y-1.5 text-sm">Celular
+              <Input value={phone} onChange={(e) => setPhone(e.target.value)} placeholder="Número de celular" />
             </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setNewInvoiceOpen(false)}>Cancelar</Button>
+              <Button onClick={() => setInvoiceStep(2)}>Siguiente: productos</Button>
+            </div>
           </div>
-          <div className="grid items-end gap-3 sm:grid-cols-[1fr_180px_120px_auto]">
-            <label className="space-y-1.5 text-sm">Producto web
-              <Select value={selectedProduct} onValueChange={setSelectedProduct} disabled={Boolean(reservation)}><SelectTrigger><SelectValue placeholder={products.length ? "Selecciona producto" : "No hay productos web"} /></SelectTrigger><SelectContent>{products.filter((product) => (product.active || product.id === reservation?.web_product_id) && product.recipe_id).map((product) => <SelectItem key={product.id} value={product.id} disabled={!reservation && product.available <= 0}>
-                <span className="flex items-center gap-2">
-                  {product.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-8 w-8 rounded object-cover" /> : <span className="flex h-8 w-8 items-center justify-center rounded bg-muted text-[10px]">Sin imagen</span>}
-                  <span>{product.name} · {product.available} disponibles</span>
-                </span>
-              </SelectItem>)}</SelectContent></Select>
-            </label>
-            <label className="space-y-1.5 text-sm">Precio
-              <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])} disabled={Boolean(reservation)}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent></Select>
-            </label>
-            <label className="space-y-1.5 text-sm">Cantidad<Input type="number" min="1" step="1" value={quantity} onChange={(e) => setQuantity(e.target.value)} disabled={Boolean(reservation)} /></label>
-            <Button onClick={addLine} disabled={Boolean(reservation)}>Agregar</Button>
-          </div>
-          {cart.length > 0 && (
-            <div className="space-y-2 border-t pt-4">
-              {cart.map((line, index) => {
-                const product = products.find((item) => item.id === line.web_product_id);
-                return <div key={index} className="flex items-center justify-between gap-3 text-sm">
-                  <span className="flex items-center gap-2">
-                    {product?.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-10 w-10 rounded object-cover" /> : null}
-                    {product?.name} · {line.quantity} × {line.price_type}
-                  </span>
-                  <span className="ml-auto font-medium">{currency(line.quantity * priceFor(line))}</span>
-                  {!reservation && <Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button>}
-                </div>;
-              })}
-              <div className="flex justify-between border-t pt-3 font-bold"><span>Total</span><span>{currency(total)}</span></div>
-              <div className="flex flex-wrap justify-end gap-2">
-                {!reservation && <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
-                <Button disabled={saving} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>{saving ? "Procesando..." : reservation ? "Efectuar venta" : "Guardar y emitir"}</Button>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={newInvoiceOpen && invoiceStep === 2} onOpenChange={(open) => { if (!open) setNewInvoiceOpen(false); }}>
+        <DialogContent className="max-h-[92vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>2. Seleccionar productos</DialogTitle></DialogHeader>
+          {reservation ? (
+            <div className="rounded-md border p-4 text-sm">
+              <p className="font-semibold">{reservation.product_name}</p>
+              <p className="mt-1 text-muted-foreground">Cantidad: {reservation.quantity}</p>
+            </div>
+          ) : (
+            <div className="space-y-4">
+              <label className="block max-w-xs space-y-1.5 text-sm">Tipo de precio
+                <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])}>
+                  <SelectTrigger><SelectValue /></SelectTrigger>
+                  <SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent>
+                </Select>
+              </label>
+              <div className="space-y-2">
+                {products.filter((product) => product.active && product.recipe_id).map((product) => (
+                  <label key={product.id} className={`flex flex-wrap items-center gap-3 rounded-lg border p-3 ${selectedProductIds[product.id] ? "border-primary bg-primary/5" : ""}`}>
+                    <input
+                      type="checkbox"
+                      checked={Boolean(selectedProductIds[product.id])}
+                      onChange={(event) => setSelectedProductIds((current) => ({ ...current, [product.id]: event.target.checked }))}
+                      className="h-4 w-4"
+                    />
+                    {product.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-12 w-12 rounded object-cover" /> : <span className="flex h-12 w-12 items-center justify-center rounded bg-muted text-[10px]">Sin imagen</span>}
+                    <span className="min-w-40 flex-1"><strong className="block">{product.name}</strong><span className="text-xs text-muted-foreground">{product.available} disponibles</span></span>
+                    {selectedProductIds[product.id] && (
+                      <div className="flex items-center gap-2">
+                        <span className="text-xs text-muted-foreground">Cantidad</span>
+                        <Input
+                          type="number"
+                          min="1"
+                          step="1"
+                          value={selectedProductQuantities[product.id] || "1"}
+                          onChange={(event) => setSelectedProductQuantities((current) => ({ ...current, [product.id]: event.target.value }))}
+                          className="w-24"
+                          disabled={product.available <= 0}
+                        />
+                      </div>
+                    )}
+                  </label>
+                ))}
               </div>
+              {cart.length > 0 && (
+                <div className="space-y-2 border-t pt-3">
+                  <p className="text-sm font-semibold">Productos seleccionados</p>
+                  {cart.map((line, index) => {
+                    const product = products.find((item) => item.id === line.web_product_id);
+                    return (
+                      <div key={`${line.web_product_id}-${index}`} className="flex items-center justify-between gap-3 text-sm">
+                        <span>{product?.name} × {line.quantity}</span>
+                        <span className="flex items-center gap-3"><strong>{currency(line.quantity * priceFor(line))}</strong><Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button></span>
+                      </div>
+                    );
+                  })}
+                </div>
+              )}
             </div>
           )}
+          <div className="flex flex-wrap justify-end gap-2">
+            <Button variant="outline" onClick={() => setInvoiceStep(1)}>Atrás</Button>
+            {!reservation && <Button variant="secondary" onClick={addSelectedLines}>Agregar seleccionados</Button>}
+            <Button onClick={() => {
+              if (!reservation && cart.length === 0) {
+                toast({ title: "Selecciona y agrega al menos un producto", variant: "destructive" });
+                return;
+              }
+              setInvoiceStep(3);
+            }}>Siguiente: pago</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={newInvoiceOpen && invoiceStep === 3} onOpenChange={(open) => { if (!open) setNewInvoiceOpen(false); }}>
+        <DialogContent className="sm:max-w-md">
+          <DialogHeader><DialogTitle>3. Total y pago</DialogTitle></DialogHeader>
+          <div className="space-y-4">
+            <div className="rounded-lg border p-4 text-center">
+              <p className="text-sm text-muted-foreground">Total de la factura</p>
+              <p className="mt-1 text-3xl font-bold">{currency(total)}</p>
+            </div>
+            <label className="block space-y-1.5 text-sm">Método de pago
+              <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent>
+              </Select>
+            </label>
+            {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
+            <label className="block space-y-1.5 text-sm">Estado de pago
+              <Select value={paymentStatus} onValueChange={setPaymentStatus}>
+                <SelectTrigger><SelectValue /></SelectTrigger>
+                <SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent>
+              </Select>
+            </label>
+            <div className="flex flex-wrap justify-end gap-2">
+              <Button variant="outline" onClick={() => setInvoiceStep(2)}>Atrás</Button>
+              {!reservation && <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
+              <Button disabled={saving} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>{saving ? "Procesando..." : reservation ? "Efectuar venta" : "Guardar y emitir"}</Button>
+            </div>
           </div>
         </DialogContent>
       </Dialog>
