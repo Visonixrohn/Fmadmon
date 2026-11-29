@@ -928,7 +928,6 @@ function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBrandi
           {sale.customer_email && <p>Email: {sale.customer_email}</p>}
           {sale.customer_phone && <p>Tel: {sale.customer_phone}</p>}
           <p style={{ marginTop: "8px" }}>Fecha Emisión: {sale.invoice_date}</p>
-          {sale.valid_until && <p>Válida hasta: {sale.valid_until}</p>}
           <p>No. Documento: {sale.invoice_number}</p>
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
@@ -991,11 +990,6 @@ export function SalesPage() {
   const [customerAddress, setCustomerAddress] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [phone, setPhone] = useState("");
-  const [validUntil, setValidUntil] = useState(() => {
-    const date = new Date();
-    date.setDate(date.getDate() + 30);
-    return date.toISOString().slice(0, 10);
-  });
   const [notes, setNotes] = useState("");
   const [conditions, setConditions] = useState("Precios en Lempiras. Impuestos incluidos donde aplique.");
   const [customerSearch, setCustomerSearch] = useState("");
@@ -1113,11 +1107,6 @@ export function SalesPage() {
     setCustomerAddress("");
     setCustomerEmail("");
     setPhone("");
-    setValidUntil(() => {
-      const date = new Date();
-      date.setDate(date.getDate() + 30);
-      return date.toISOString().slice(0, 10);
-    });
     setNotes("");
     setConditions("Precios en Lempiras. Impuestos incluidos donde aplique.");
     setCustomerSearch("");
@@ -1183,7 +1172,6 @@ export function SalesPage() {
       customer_rtn: customerRtn.trim() || null,
       customer_address: customerAddress.trim() || null,
       customer_email: customerEmail.trim() || null,
-      valid_until: validUntil || null,
       notes: notes.trim() || null,
       conditions: conditions.trim() || null,
       financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null,
@@ -1308,19 +1296,36 @@ export function SalesPage() {
                 <CardHeader><CardTitle>Datos del Cliente</CardTitle></CardHeader>
                 <CardContent className="grid gap-4 sm:grid-cols-2">
                   <label className="space-y-1.5 text-sm sm:col-span-2">Nombre / Razón Social *
-                    <Popover open={customerComboOpen} onOpenChange={setCustomerComboOpen}>
+                    <Popover open={customerComboOpen} onOpenChange={(open) => {
+                      if (open) setCustomerSearch("");
+                      setCustomerComboOpen(open);
+                    }}>
                       <PopoverTrigger asChild>
-                        <div className="relative">
-                          <Input value={customer} onChange={(event) => { setCustomer(event.target.value); setCustomerSearch(event.target.value); setCustomerComboOpen(true); }} onFocus={() => setCustomerComboOpen(true)} placeholder="Buscar o escribir cliente…" className="pr-9" />
-                          <ChevronsUpDown className="absolute right-3 top-3 h-4 w-4 text-muted-foreground" />
-                        </div>
+                        <Button type="button" variant="outline" role="combobox" aria-expanded={customerComboOpen} className="w-full justify-between font-normal">
+                          <span className={`truncate text-left ${customer ? "" : "text-muted-foreground"}`}>{customer || "Buscar o escribir cliente…"}</span>
+                          <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
+                        </Button>
                       </PopoverTrigger>
                       <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
                         <Command shouldFilter={false}>
                           <CommandInput value={customerSearch} onValueChange={setCustomerSearch} placeholder="Buscar cliente…" />
                           <CommandList>
-                            <CommandEmpty>No hay clientes con ese nombre. Puedes escribirlo manualmente.</CommandEmpty>
+                            {!customerSearch && customerOptions.length === 0 && <CommandEmpty>No hay clientes anteriores.</CommandEmpty>}
                             <CommandGroup>
+                              {customerSearch.trim() && (
+                                <CommandItem value="__custom_customer__" onSelect={() => {
+                                  setCustomer(customerSearch.trim());
+                                  setCustomerRtn("");
+                                  setCustomerAddress("");
+                                  setCustomerEmail("");
+                                  setPhone("");
+                                  setCustomerSearch("");
+                                  setCustomerComboOpen(false);
+                                }}>
+                                  <Search className="mr-2 h-4 w-4 text-muted-foreground" />
+                                  Usar “{customerSearch.trim()}”
+                                </CommandItem>
+                              )}
                               {customerOptions.map((option, index) => (
                                 <CommandItem key={`${option.name}-${option.phone}-${index}`} value={`${option.name}-${option.phone}`} onSelect={() => {
                                   setCustomer(option.name);
@@ -1336,6 +1341,7 @@ export function SalesPage() {
                                   {option.phone && <span className="ml-2 text-xs text-muted-foreground">{option.phone}</span>}
                                 </CommandItem>
                               ))}
+                              {customerSearch.trim() && customerOptions.length === 0 && <p className="px-3 py-2 text-xs text-muted-foreground">No hay coincidencias anteriores.</p>}
                             </CommandGroup>
                           </CommandList>
                         </Command>
@@ -1354,20 +1360,6 @@ export function SalesPage() {
                   <label className="space-y-1.5 text-sm">Teléfono
                     <Input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Número de teléfono" />
                   </label>
-                </CardContent>
-              </Card>
-
-              <Card>
-                <CardHeader><CardTitle>Vigencia</CardTitle></CardHeader>
-                <CardContent className="flex flex-wrap items-end gap-3">
-                  <label className="min-w-48 flex-1 space-y-1.5 text-sm">Válida hasta
-                    <Input type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
-                  </label>
-                  {[15, 30, 60].map((days) => <Button key={days} type="button" variant="outline" onClick={() => {
-                    const date = new Date();
-                    date.setDate(date.getDate() + days);
-                    setValidUntil(date.toISOString().slice(0, 10));
-                  }}>{days}d</Button>)}
                 </CardContent>
               </Card>
 
