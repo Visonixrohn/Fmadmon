@@ -394,15 +394,15 @@ export function TreasuryPage() {
             </div>
           ))}
           {!loading && displayAccounts.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No hay cuentas para mostrar.</p>}
-          {!loading && <div className="grid gap-3 border-t pt-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
-            <p>Saldo real reportado efectivo: <strong>{currency(cashReported)}</strong></p>
-            <p>Saldo real reportado cuentas: <strong>{currency(bankReported)}</strong></p>
-            <p>Saldo que debe haber en efectivo: <strong>{currency(cashExpected)}</strong></p>
-            <p>Saldo que debe haber en cuentas: <strong>{currency(bankExpected)}</strong></p>
-            <p>Diferencia efectivo: <strong className={Math.abs(cashVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+          {!loading && <div className="space-y-2 border-t pt-4 text-sm">
+            <p className="flex flex-wrap justify-between gap-2"><span>Saldo real reportado efectivo:</span><strong>{currency(cashReported)}</strong></p>
+            <p className="flex flex-wrap justify-between gap-2"><span>Saldo real reportado cuentas:</span><strong>{currency(bankReported)}</strong></p>
+            <p className="flex flex-wrap justify-between gap-2"><span>Saldo que debe haber en efectivo:</span><strong>{currency(cashExpected)}</strong></p>
+            <p className="flex flex-wrap justify-between gap-2"><span>Saldo que debe haber en cuentas:</span><strong>{currency(bankExpected)}</strong></p>
+            <p className="flex flex-wrap justify-between gap-2"><span>Diferencia efectivo:</span><strong className={Math.abs(cashVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
               {currency(cashVariance)}
             </strong></p>
-            <p>Diferencia cuentas: <strong className={Math.abs(bankVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+            <p className="flex flex-wrap justify-between gap-2"><span>Diferencia cuentas:</span><strong className={Math.abs(bankVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
               {currency(bankVariance)}
             </strong></p>
           </div>}

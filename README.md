@@ -17,3 +17,5 @@ Si faltan objetos de cotizaciones en Supabase, ejecuta las migraciones de [`migr
 Para habilitar la conciliación de caja y bancos y el libro diario, ejecuta [`20261128_financial_treasury_journal.sql`](./migrations/20261128_financial_treasury_journal.sql) en Supabase > SQL Editor. La vista del diario incluye los movimientos históricos existentes sin copiarlos ni duplicarlos. Registra las cuentas bancarias y asigna los pagos transferidos desde el libro diario para separar sus saldos.
 
 Para registrar movimientos manuales por cuenta y administrar la baja segura de bancos, ejecuta [`20261129_treasury_account_movements.sql`](./migrations/20261129_treasury_account_movements.sql) después de la migración anterior.
+
+Para asignar préstamos y sus devoluciones a la cuenta de efectivo o banco correspondiente, ejecuta [`20261130_loan_account_selection.sql`](./migrations/20261130_loan_account_selection.sql) después de las migraciones de tesorería.

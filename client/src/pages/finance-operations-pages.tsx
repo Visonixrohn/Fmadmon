@@ -309,6 +309,7 @@ export function LoansPage() {
   const { toast } = useToast();
   const [loans, setLoans] = useState<any[]>([]);
   const [repayments, setRepayments] = useState<any[]>([]);
+  const [accounts, setAccounts] = useState<{ code: string; name: string; account_type: string }[]>([]);
   const [loading, setLoading] = useState(true);
   const [createOpen, setCreateOpen] = useState(false);
   const [repayOpen, setRepayOpen] = useState(false);
@@ -316,19 +317,27 @@ export function LoansPage() {
   const [description, setDescription] = useState("");
   const [principal, setPrincipal] = useState("");
   const [loanDate, setLoanDate] = useState(today());
+  const [loanAccountId, setLoanAccountId] = useState("");
   const [amount, setAmount] = useState("");
   const [paymentDate, setPaymentDate] = useState(today());
+  const [repaymentAccountId, setRepaymentAccountId] = useState("");
   const [saving, setSaving] = useState(false);
 
   const load = async () => {
     setLoading(true);
-    const [loanResult, repaymentResult] = await Promise.all([
+    const [loanResult, repaymentResult, accountResult] = await Promise.all([
       supabase.from("business_loans").select("*").order("loan_date", { ascending: false }),
       supabase.from("business_loan_repayments").select("*").order("payment_date", { ascending: false }),
+      supabase.from("financial_accounts").select("code,name,account_type")
+        .in("account_type", ["cash", "bank"]).eq("active", true).order("account_type").order("name"),
     ]);
-    const error = loanResult.error || repaymentResult.error;
+    const error = loanResult.error || repaymentResult.error || accountResult.error;
     if (error) toast({ title: "No se pudieron cargar los préstamos", description: error.message, variant: "destructive" });
-    else { setLoans(loanResult.data || []); setRepayments(repaymentResult.data || []); }
+    else {
+      setLoans(loanResult.data || []);
+      setRepayments(repaymentResult.data || []);
+      setAccounts(accountResult.data || []);
+    }
     setLoading(false);
   };
   useEffect(() => { load(); }, []);
@@ -341,24 +350,41 @@ export function LoansPage() {
   const totalOutstanding = loanRows.reduce((sum, loan) => sum + loan.outstanding, 0);
 
   const createLoan = async () => {
-    if (!description.trim() || Number(principal) <= 0 || !loanDate) {
-      toast({ title: "Completa concepto, principal y fecha válidos", variant: "destructive" });
+    if (!description.trim() || !Number.isFinite(Number(principal)) || Number(principal) <= 0 || !loanDate || !loanAccountId) {
+      toast({ title: "Completa concepto, principal, fecha y cuenta de origen", variant: "destructive" });
       return;
     }
     setSaving(true);
-    const { error } = await supabase.from("business_loans").insert({ description: description.trim(), principal: Number(principal), loan_date: loanDate });
+    const { error } = await supabase.from("business_loans").insert({
+      description: description.trim(),
+      principal: Number(principal),
+      loan_date: loanDate,
+      financial_account_id: loanAccountId,
+    });
     setSaving(false);
     if (error) toast({ title: "No se pudo registrar el préstamo", description: error.message, variant: "destructive" });
-    else { toast({ title: "Préstamo registrado; no se contabiliza como gasto" }); setCreateOpen(false); setDescription(""); setPrincipal(""); setLoanDate(today()); await load(); }
+    else {
+      toast({ title: "Préstamo registrado; se descontó de la cuenta seleccionada" });
+      setCreateOpen(false);
+      setDescription("");
+      setPrincipal("");
+      setLoanDate(today());
+      setLoanAccountId("");
+      await load();
+    }
   };
 
   const openRepayment = (loan: any) => {
-    setSelectedLoan(loan); setAmount(""); setPaymentDate(today()); setRepayOpen(true);
+    setSelectedLoan(loan);
+    setAmount("");
+    setPaymentDate(today());
+    setRepaymentAccountId("");
+    setRepayOpen(true);
   };
 
   const repay = async () => {
-    if (!selectedLoan || Number(amount) <= 0 || !paymentDate) {
-      toast({ title: "Ingresa un monto y fecha válidos", variant: "destructive" });
+    if (!selectedLoan || !Number.isFinite(Number(amount)) || Number(amount) <= 0 || !paymentDate || !repaymentAccountId) {
+      toast({ title: "Ingresa un monto, fecha y cuenta donde se recibió el abono", variant: "destructive" });
       return;
     }
     setSaving(true);
@@ -366,10 +392,11 @@ export function LoansPage() {
       p_business_loan_id: selectedLoan.id,
       p_amount: Number(amount),
       p_payment_date: paymentDate,
+      p_financial_account_id: repaymentAccountId,
     });
     setSaving(false);
     if (error) toast({ title: "No se pudo registrar el abono", description: error.message, variant: "destructive" });
-    else { toast({ title: "Abono registrado; no se contabiliza como ingreso" }); setRepayOpen(false); await load(); }
+    else { toast({ title: "Abono registrado en la cuenta seleccionada" }); setRepayOpen(false); await load(); }
   };
 
   return (
@@ -379,20 +406,43 @@ export function LoansPage() {
       <Card><CardHeader><CardTitle>Préstamos y devoluciones</CardTitle></CardHeader><CardContent className="space-y-3">
         {loading ? <p className="text-sm text-muted-foreground">Cargando préstamos...</p> : loanRows.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay préstamos registrados.</p> : loanRows.map((loan) => (
           <div key={loan.id} className="rounded-lg border p-4">
-            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold">{loan.description}</p><p className="text-sm text-muted-foreground">Tomado: {loan.loan_date} · Principal: {currency(loan.principal)}</p></div><div className="text-right"><p className="text-xs text-muted-foreground">Pendiente</p><p className="text-lg font-bold">{currency(loan.outstanding)}</p></div></div>
-            {loan.loanRepayments.length > 0 && <div className="mt-3 space-y-1 border-t pt-3">{loan.loanRepayments.map((item: any) => <p key={item.id} className="flex justify-between text-sm text-muted-foreground"><span>Abono · {item.payment_date}</span><span>{currency(item.amount)}</span></p>)}</div>}
+            <div className="flex flex-wrap items-start justify-between gap-3"><div><p className="font-semibold">{loan.description}</p><p className="text-sm text-muted-foreground">Tomado: {loan.loan_date} · Principal: {currency(loan.principal)}</p><p className="text-sm text-muted-foreground">Cuenta de origen: {accounts.find((account) => account.code === loan.financial_account_id)?.name || "Sin cuenta asignada"}</p></div><div className="text-right"><p className="text-xs text-muted-foreground">Pendiente</p><p className="text-lg font-bold">{currency(loan.outstanding)}</p></div></div>
+            {loan.loanRepayments.length > 0 && <div className="mt-3 space-y-1 border-t pt-3">{loan.loanRepayments.map((item: any) => <p key={item.id} className="flex justify-between gap-3 text-sm text-muted-foreground"><span>Abono · {item.payment_date} · {accounts.find((account) => account.code === item.financial_account_id)?.name || "Sin cuenta asignada"}</span><span>{currency(item.amount)}</span></p>)}</div>}
             {loan.outstanding > 0 && <div className="mt-3 flex justify-end"><Button size="sm" variant="outline" onClick={() => openRepayment(loan)}>Registrar devolución</Button></div>}
           </div>
         ))}
       </CardContent></Card>
       <Dialog open={createOpen} onOpenChange={setCreateOpen}><DialogContent>
         <DialogHeader><DialogTitle>Registrar dinero tomado</DialogTitle></DialogHeader>
-        <div className="space-y-3"><label className="space-y-1.5 text-sm">Concepto<Input value={description} onChange={(e) => setDescription(e.target.value)} /></label><label className="space-y-1.5 text-sm">Principal<Input type="number" min="0.01" step="0.01" value={principal} onChange={(e) => setPrincipal(e.target.value)} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={loanDate} onChange={(e) => setLoanDate(e.target.value)} /></label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setCreateOpen(false)}>Cancelar</Button><Button disabled={saving} onClick={createLoan}>{saving ? "Guardando..." : "Registrar préstamo"}</Button></div></div>
+        <div className="space-y-3">
+          <label className="block space-y-1.5 text-sm">Concepto<Input value={description} onChange={(e) => setDescription(e.target.value)} /></label>
+          <label className="block space-y-1.5 text-sm">Principal<Input type="number" min="0.01" step="0.01" value={principal} onChange={(e) => setPrincipal(e.target.value)} /></label>
+          <label className="block space-y-1.5 text-sm">Fecha<Input type="date" value={loanDate} onChange={(e) => setLoanDate(e.target.value)} /></label>
+          <label className="block space-y-1.5 text-sm">Cuenta de origen (efectivo o banco)
+            <Select value={loanAccountId || undefined} onValueChange={setLoanAccountId}>
+              <SelectTrigger><SelectValue placeholder="Selecciona dónde salió el dinero" /></SelectTrigger>
+              <SelectContent>{accounts.map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </label>
+          {accounts.length === 0 && <p className="text-xs text-destructive">No hay cuentas activas. Registra una en Caja y bancos.</p>}
+          <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setCreateOpen(false)}>Cancelar</Button><Button disabled={saving || accounts.length === 0} onClick={createLoan}>{saving ? "Guardando..." : "Registrar préstamo"}</Button></div>
+        </div>
       </DialogContent></Dialog>
       <Dialog open={repayOpen} onOpenChange={setRepayOpen}><DialogContent>
         <DialogHeader><DialogTitle>Registrar devolución</DialogTitle></DialogHeader>
         <p className="text-sm text-muted-foreground">Saldo pendiente: {currency(selectedLoan?.outstanding)}</p>
-        <div className="space-y-3"><label className="space-y-1.5 text-sm">Monto devuelto<Input type="number" min="0.01" max={selectedLoan?.outstanding} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label><label className="space-y-1.5 text-sm">Fecha<Input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} /></label><div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setRepayOpen(false)}>Cancelar</Button><Button disabled={saving} onClick={repay}>{saving ? "Guardando..." : "Registrar abono"}</Button></div></div>
+        <div className="space-y-3">
+          <label className="block space-y-1.5 text-sm">Monto devuelto<Input type="number" min="0.01" max={selectedLoan?.outstanding} step="0.01" value={amount} onChange={(e) => setAmount(e.target.value)} /></label>
+          <label className="block space-y-1.5 text-sm">Fecha<Input type="date" value={paymentDate} onChange={(e) => setPaymentDate(e.target.value)} /></label>
+          <label className="block space-y-1.5 text-sm">Cuenta donde se recibió el abono
+            <Select value={repaymentAccountId || undefined} onValueChange={setRepaymentAccountId}>
+              <SelectTrigger><SelectValue placeholder="Selecciona efectivo o banco" /></SelectTrigger>
+              <SelectContent>{accounts.map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}</SelectContent>
+            </Select>
+          </label>
+          {accounts.length === 0 && <p className="text-xs text-destructive">No hay cuentas activas. Registra una en Caja y bancos.</p>}
+          <div className="flex justify-end gap-2"><Button variant="outline" onClick={() => setRepayOpen(false)}>Cancelar</Button><Button disabled={saving || accounts.length === 0} onClick={repay}>{saving ? "Guardando..." : "Registrar abono"}</Button></div>
+        </div>
       </DialogContent></Dialog>
     </div>
   );
