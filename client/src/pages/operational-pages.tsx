@@ -983,7 +983,6 @@ export function SalesPage() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [sales, setSales] = useState<any[]>([]);
-  const [customers, setCustomers] = useState<any[]>([]);
   const [reservation, setReservation] = useState<any>(null);
   const [selectedSale, setSelectedSale] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
@@ -1023,7 +1022,7 @@ export function SalesPage() {
 
   const load = async (reservationForInvoice = reservationId) => {
     setLoading(true);
-    const [recipeResult, salesResult, productResult, inventory, reservationResult, customerResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
@@ -1031,9 +1030,8 @@ export function SalesPage() {
       reservationForInvoice
         ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
-      supabase.from("clientes").select("id,nombre,rtn,email,direccion").order("nombre"),
     ]);
-    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || customerResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
     else {
       const recipeRows = recipeResult.data || [];
@@ -1046,7 +1044,6 @@ export function SalesPage() {
       setRecipes(recipeRows);
       setProducts(productRows);
       setSales(salesResult.data || []);
-      setCustomers(customerResult.data || []);
       if (reservationForInvoice) {
         const reserved = reservationResult.data;
         const product = productRows.find((item: any) => item.id === reserved?.web_product_id);
@@ -1093,22 +1090,13 @@ export function SalesPage() {
   const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line), 0);
 
   const customerOptions = useMemo(() => {
-    const options = [
-      ...customers.map((item: any) => ({
-        name: item.nombre || "",
-        rtn: item.rtn || "",
-        address: item.direccion || "",
-        email: item.email || "",
-        phone: item.telefono || "",
-      })),
-      ...sales.map((item: any) => ({
+    const options = sales.map((item: any) => ({
         name: item.customer_name || "",
         rtn: item.customer_rtn || "",
         address: item.customer_address || "",
         email: item.customer_email || "",
         phone: item.customer_phone || "",
-      })),
-    ];
+      }));
     const unique = new Map<string, (typeof options)[number]>();
     for (const option of options) {
       if (option.name.trim()) unique.set(`${option.name.trim().toLowerCase()}|${option.phone.trim()}`, option);
@@ -1117,7 +1105,7 @@ export function SalesPage() {
     return Array.from(unique.values())
       .filter((item) => !search || [item.name, item.rtn, item.phone, item.email].some((value) => value.toLowerCase().includes(search)))
       .slice(0, 20);
-  }, [customers, sales, customerSearch]);
+  }, [sales, customerSearch]);
 
   const resetInvoiceForm = () => {
     setCustomer("Consumidor Final");
