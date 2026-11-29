@@ -101,6 +101,10 @@ export function TreasuryPage() {
   const [movementAccount, setMovementAccount] = useState<Account | null>(null);
   const [movementForm, setMovementForm] = useState({ movement_date: today(), direction: "inflow", description: "", amount: "" });
   const [savingMovement, setSavingMovement] = useState(false);
+  const [detailAccount, setDetailAccount] = useState<Account | null>(null);
+  const [unassignedDialogOpen, setUnassignedDialogOpen] = useState(false);
+  const [unassignedAccountChoices, setUnassignedAccountChoices] = useState<Record<string, string>>({});
+  const [assigningEntry, setAssigningEntry] = useState<string | null>(null);
   const [accountToDelete, setAccountToDelete] = useState<Account | null>(null);
   const [accessCode, setAccessCode] = useState("");
   const [deletingAccount, setDeletingAccount] = useState(false);
@@ -177,6 +181,19 @@ export function TreasuryPage() {
   const bankMissingReports = bankAccounts.filter((account) => account.reported_date !== asOf).length;
   const cashVariance = cashMissingReports === 0 ? cashExpected - cashReported : null;
   const bankVariance = bankMissingReports === 0 ? bankExpected - bankReported : null;
+  const unassignedEntries = entries.filter((entry) =>
+    entry.affects_balance && entry.account_id === "unassigned-bank" && entry.entry_date <= asOf,
+  );
+  const detailEntries = useMemo(() => detailAccount
+    ? entries
+      .filter((entry) => entry.account_id === detailAccount.code && entry.affects_balance &&
+        entry.entry_date >= openingDate && entry.entry_date <= asOf)
+      .sort((a, b) => (b.entry_date || "").localeCompare(a.entry_date || ""))
+    : [], [detailAccount, entries, openingDate, asOf]);
+  const detailInflows = detailEntries.filter((entry) => Number(entry.amount) > 0)
+    .reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const detailOutflows = detailEntries.filter((entry) => Number(entry.amount) < 0)
+    .reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
 
   const saveReportedBalance = async (account: Account) => {
     const input = reportedBalances[account.code]?.trim() ?? "";
@@ -193,6 +210,9 @@ export function TreasuryPage() {
       toast({ title: "No se pudo guardar el saldo real", description: error.message, variant: "destructive" });
       return;
     }
+    setDetailAccount((current) => current?.code === account.code
+      ? { ...current, reported_balance: Number(input), reported_date: asOf }
+      : current);
     toast({ title: `Saldo de ${account.name} actualizado` });
     await load();
   };
@@ -246,6 +266,30 @@ export function TreasuryPage() {
     setMovementAccount(null);
     setMovementForm({ movement_date: today(), direction: "inflow", description: "", amount: "" });
     await load();
+  };
+
+  const assignUnassignedEntry = async (entry: JournalEntry) => {
+    const accountId = unassignedAccountChoices[entry.source_id];
+    if (!accountId || !accounts.some((account) => account.code === accountId && account.active && account.account_type === "bank")) {
+      toast({ title: "Selecciona una cuenta bancaria activa", variant: "destructive" });
+      return;
+    }
+    setAssigningEntry(entry.source_id);
+    const { error } = await supabase.from(sourceTables[entry.source_type])
+      .update({ financial_account_id: accountId })
+      .eq("id", entry.source_id);
+    setAssigningEntry(null);
+    if (error) {
+      toast({ title: "No se pudo asignar el movimiento", description: error.message, variant: "destructive" });
+      return;
+    }
+    setEntries((current) => current.map((item) =>
+      item.source_id === entry.source_id && item.source_type === entry.source_type
+        ? { ...item, account_id: accountId }
+        : item,
+    ));
+    setUnassignedAccountChoices((current) => ({ ...current, [entry.source_id]: "" }));
+    toast({ title: "Movimiento asignado a la cuenta bancaria" });
   };
 
   const deleteAccount = async () => {
@@ -324,48 +368,44 @@ export function TreasuryPage() {
                   {!account.active && <Badge variant="outline" className="mt-1">Inhabilitada</Badge>}
                 </div>
               </div>
-              <p className="text-sm">Saldo inicial <strong className="block">{currency(account.opening_balance)}</strong></p>
-              <p className="text-sm">Saldo esperado <strong className="block">{currency(account.expectedBalance)}</strong></p>
+              {account.account_type === "bank" ? <div className="text-sm">
+                Saldo actual
+                <strong className="block">{currency(account.reported_date === asOf && account.reported_balance != null
+                  ? account.reported_balance
+                  : account.expectedBalance)}</strong>
+                <span className="text-xs text-muted-foreground">
+                  {account.reported_date === asOf && account.reported_balance != null ? "Saldo real contado" : "Calculado por movimientos"}
+                </span>
+              </div> : account.account_type === "cash" ? <div className="space-y-2 text-sm">
+                <p>Saldo inicial <strong className="block">{currency(account.opening_balance)}</strong></p>
+                <p>Saldo esperado <strong className="block">{currency(account.expectedBalance)}</strong></p>
+              </div> : <p className="text-sm">Saldo por identificar <strong className="block">{currency(account.expectedBalance)}</strong></p>}
               {account.account_type === "unassigned"
-                ? <p className="text-sm text-amber-800">Asigna estos movimientos a la cuenta bancaria correcta.</p>
+                ? <div className="space-y-2 text-sm text-amber-800">
+                  <p>{unassignedEntries.length} movimiento(s) pendiente(s) de asignar.</p>
+                  <Button size="sm" variant="outline" onClick={() => setUnassignedDialogOpen(true)}>Identificar movimientos</Button>
+                </div>
                 : <label className="space-y-1 text-sm">Saldo real contado
                   <Input type="number" step="0.01" value={reportedBalances[account.code] ?? ""} onChange={(event) => setReportedBalances((current) => ({ ...current, [account.code]: event.target.value }))} placeholder="Ingresa el saldo actual" />
                 </label>}
               <div className="flex flex-wrap items-center gap-2">
-                {account.account_type !== "unassigned" && account.reported_balance != null && account.reported_date === asOf && <Badge variant={Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "secondary" : "destructive"}>
+                {account.account_type === "cash" && account.reported_balance != null && account.reported_date === asOf && <Badge variant={Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "secondary" : "destructive"}>
                   {Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "Cuadra" : `Diferencia ${currency(account.expectedBalance - Number(account.reported_balance))}`}
                 </Badge>}
-                {account.account_type !== "unassigned" && account.reported_balance != null && account.reported_date !== asOf && <span className="text-xs text-muted-foreground">Saldo reportado al {account.reported_date || "sin fecha"}</span>}
-                {account.account_type !== "unassigned" && <Button size="sm" variant="outline" disabled={savingAccount === account.code} onClick={() => void saveReportedBalance(account)}>
+                {account.account_type === "cash" && account.reported_balance != null && account.reported_date !== asOf && <span className="text-xs text-muted-foreground">Saldo reportado al {account.reported_date || "sin fecha"}</span>}
+                {account.account_type === "cash" && <Button size="sm" variant="outline" disabled={savingAccount === account.code} onClick={() => void saveReportedBalance(account)}>
                   {savingAccount === account.code ? "Guardando..." : "Guardar"}
                 </Button>}
                 {account.account_type !== "unassigned" && account.active && <Button size="sm" variant="outline" onClick={() => setMovementAccount(account)}>
                   <Plus className="mr-1 h-4 w-4" />Movimiento
                 </Button>}
+                {account.account_type !== "unassigned" && <Button size="sm" variant="outline" onClick={() => setDetailAccount(account)}>
+                  Ver movimientos
+                </Button>}
                 {account.account_type === "bank" && account.active && <Button size="icon" variant="destructive" aria-label={`Eliminar ${account.name}`} onClick={() => { setAccountToDelete(account); setAccessCode(""); }}>
                   <Trash2 className="h-4 w-4" />
                 </Button>}
               </div>
-              {account.account_type !== "unassigned" && <details className="border-t pt-3 lg:col-span-5">
-                <summary className="cursor-pointer text-sm font-medium">Ver movimientos de esta cuenta</summary>
-                <div className="mt-3 space-y-2">
-                  {entries.filter((entry) => entry.account_id === account.code && entry.affects_balance && entry.entry_date >= openingDate && entry.entry_date <= asOf)
-                    .sort((a, b) => (b.entry_date || "").localeCompare(a.entry_date || ""))
-                    .map((entry) => (
-                      <div key={`${entry.source_type}-${entry.source_id}`} className="flex flex-wrap items-center justify-between gap-2 border-b pb-2 text-sm last:border-0">
-                        <span className="flex items-center gap-2">
-                          {Number(entry.amount) < 0
-                            ? <ArrowUpCircle className="h-4 w-4 text-destructive" />
-                            : <ArrowDownCircle className="h-4 w-4 text-green-700" />}
-                          {entry.entry_date} · {sourceLabels[entry.source_type]} · {entry.reference} · {entry.description}
-                        </span>
-                        <strong className={Number(entry.amount) < 0 ? "text-destructive" : "text-green-700"}>{currency(entry.amount)}</strong>
-                      </div>
-                    ))}
-                  {entries.filter((entry) => entry.account_id === account.code && entry.affects_balance && entry.entry_date >= openingDate && entry.entry_date <= asOf).length === 0 &&
-                    <p className="text-sm text-muted-foreground">Esta cuenta aún no tiene movimientos.</p>}
-                </div>
-              </details>}
             </div>
           ))}
           {!loading && accountRows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No hay cuentas para mostrar.</p>}
@@ -387,9 +427,10 @@ export function TreasuryPage() {
         </CardContent>
       </Card>
 
-      {unidentifiedBankExpected !== 0 && <p className="rounded-md border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-900">
-        Hay {currency(unidentifiedBankExpected)} en transferencias o pagos sin banco asignado. Asígnalos en el libro diario para encontrar la cuenta donde están.
-      </p>}
+      {unassignedEntries.length > 0 && <div className="flex flex-wrap items-center justify-between gap-3 rounded-md border border-amber-500/40 bg-amber-50 p-3 text-sm text-amber-900">
+        <p>Hay {unassignedEntries.length} movimiento(s) pagado(s) sin cuenta asignada por {currency(unidentifiedBankExpected)}.</p>
+        <Button size="sm" variant="outline" onClick={() => setUnassignedDialogOpen(true)}>Identificar movimientos</Button>
+      </div>}
 
       <Card>
         <CardHeader><CardTitle>Dinero prestado por cobrar</CardTitle></CardHeader>
@@ -440,6 +481,85 @@ export function TreasuryPage() {
               <Button disabled={savingMovement} onClick={() => void createMovement()}>{savingMovement ? "Guardando..." : "Registrar movimiento"}</Button>
             </div>
           </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(detailAccount)} onOpenChange={(open) => { if (!open) setDetailAccount(null); }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-5xl">
+          <DialogHeader>
+            <DialogTitle>Movimientos de {detailAccount?.name}</DialogTitle>
+            <DialogDescription>Detalle de entradas y salidas registradas hasta {asOf}.</DialogDescription>
+          </DialogHeader>
+          {detailAccount && <div className="space-y-4">
+            <div className="grid gap-3 sm:grid-cols-3">
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Entradas</p><p className="font-bold text-green-700">{currency(detailInflows)}</p></CardContent></Card>
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Salidas</p><p className="font-bold text-destructive">{currency(detailOutflows)}</p></CardContent></Card>
+              <Card><CardContent className="pt-4"><p className="text-xs text-muted-foreground">Saldo esperado al {asOf}</p><p className="font-bold">{currency(accountRows.find((account) => account.code === detailAccount.code)?.expectedBalance)}</p></CardContent></Card>
+            </div>
+            <div className="flex flex-wrap items-end gap-3 rounded-lg border p-3">
+              <label className="min-w-52 flex-1 space-y-1.5 text-sm">Saldo real contado al {asOf}
+                <Input type="number" step="0.01" value={reportedBalances[detailAccount.code] ?? ""} onChange={(event) => setReportedBalances((current) => ({ ...current, [detailAccount.code]: event.target.value }))} placeholder="Ingresa el saldo actual" />
+              </label>
+              {detailAccount.reported_balance != null && detailAccount.reported_date === asOf && <Badge variant={Math.abs(Number(accountRows.find((account) => account.code === detailAccount.code)?.expectedBalance || 0) - Number(detailAccount.reported_balance)) < 0.01 ? "secondary" : "destructive"}>
+                {Math.abs(Number(accountRows.find((account) => account.code === detailAccount.code)?.expectedBalance || 0) - Number(detailAccount.reported_balance)) < 0.01
+                  ? "Cuadra"
+                  : `Diferencia ${currency(Number(accountRows.find((account) => account.code === detailAccount.code)?.expectedBalance || 0) - Number(detailAccount.reported_balance))}`}
+              </Badge>}
+              <Button variant="outline" disabled={savingAccount === detailAccount.code} onClick={() => void saveReportedBalance(detailAccount)}>
+                {savingAccount === detailAccount.code ? "Guardando..." : "Guardar saldo real"}
+              </Button>
+            </div>
+            <div className="overflow-x-auto">
+              {detailEntries.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay movimientos en el período financiero seleccionado.</p> : (
+                <table className="w-full min-w-[900px] text-sm">
+                  <thead><tr className="border-b text-left">{["Fecha", "Tipo", "Referencia / concepto", "Forma", "Estado", "Entrada", "Salida"].map((heading) => <th key={heading} className="px-2 py-3">{heading}</th>)}</tr></thead>
+                  <tbody>{detailEntries.map((entry) => (
+                    <tr key={`${entry.source_type}-${entry.source_id}`} className="border-b last:border-0">
+                      <td className="px-2 py-3">{entry.entry_date}</td>
+                      <td className="px-2 py-3">{sourceLabels[entry.source_type]}</td>
+                      <td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td>
+                      <td className="px-2 py-3">{methodLabels[entry.payment_method] || entry.payment_method}</td>
+                      <td className="px-2 py-3">{entry.status === "paid" ? "Pagado" : entry.status}</td>
+                      <td className="px-2 py-3 text-right text-green-700">{Number(entry.amount) > 0 ? <span className="inline-flex items-center gap-1"><ArrowDownCircle className="h-4 w-4" />{currency(entry.amount)}</span> : "—"}</td>
+                      <td className="px-2 py-3 text-right text-destructive">{Number(entry.amount) < 0 ? <span className="inline-flex items-center gap-1"><ArrowUpCircle className="h-4 w-4" />{currency(Math.abs(Number(entry.amount)))}</span> : "—"}</td>
+                    </tr>
+                  ))}</tbody>
+                </table>
+              )}
+            </div>
+          </div>}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={unassignedDialogOpen} onOpenChange={setUnassignedDialogOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader>
+            <DialogTitle>Identificar movimientos sin banco</DialogTitle>
+            <DialogDescription>Selecciona la cuenta donde se recibió o desde donde se pagó cada movimiento.</DialogDescription>
+          </DialogHeader>
+          {accounts.filter((account) => account.account_type === "bank" && account.active).length === 0
+            ? <div className="space-y-3">
+              <p className="text-sm text-muted-foreground">Primero registra una cuenta bancaria activa.</p>
+              <Button onClick={() => { setUnassignedDialogOpen(false); setAccountDialogOpen(true); }}>Agregar banco</Button>
+            </div>
+            : unassignedEntries.length === 0
+              ? <p className="py-6 text-center text-sm text-muted-foreground">No hay movimientos pagados pendientes de identificar.</p>
+              : <div className="space-y-3">
+                {unassignedEntries.map((entry) => (
+                  <div key={`${entry.source_type}-${entry.source_id}`} className="grid gap-3 rounded-lg border p-3 sm:grid-cols-[minmax(0,1fr)_minmax(180px,0.8fr)_auto] sm:items-center">
+                    <div className="min-w-0">
+                      <p className="font-medium">{entry.entry_date} · {sourceLabels[entry.source_type]} · {entry.reference}</p>
+                      <p className="text-sm text-muted-foreground">{entry.description}</p>
+                      <p className={`text-sm font-semibold ${Number(entry.amount) < 0 ? "text-destructive" : "text-green-700"}`}>{currency(entry.amount)}</p>
+                    </div>
+                    <Select value={unassignedAccountChoices[entry.source_id] || undefined} onValueChange={(accountId) => setUnassignedAccountChoices((current) => ({ ...current, [entry.source_id]: accountId }))}>
+                      <SelectTrigger><SelectValue placeholder="Selecciona un banco" /></SelectTrigger>
+                      <SelectContent>{accounts.filter((account) => account.account_type === "bank" && account.active).map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}</SelectContent>
+                    </Select>
+                    <Button size="sm" disabled={assigningEntry === entry.source_id} onClick={() => void assignUnassignedEntry(entry)}>
+                      {assigningEntry === entry.source_id ? "Asignando..." : "Asignar"}
+                    </Button>
+                  </div>
+                ))}
+              </div>}
         </DialogContent>
       </Dialog>
       <Dialog open={Boolean(accountToDelete)} onOpenChange={(open) => { if (!open) setAccountToDelete(null); }}>
