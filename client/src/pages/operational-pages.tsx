@@ -1009,6 +1009,9 @@ export function SalesPage() {
   const [returnReason, setReturnReason] = useState("");
   const [returnDialogOpen, setReturnDialogOpen] = useState(false);
   const [savingReturn, setSavingReturn] = useState(false);
+  const [saleToCancel, setSaleToCancel] = useState<any>(null);
+  const [cancelAccessCode, setCancelAccessCode] = useState("");
+  const [cancellingSale, setCancellingSale] = useState(false);
   const [customer, setCustomer] = useState("Consumidor Final");
   const [customerRtn, setCustomerRtn] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
@@ -1046,7 +1049,7 @@ export function SalesPage() {
     setLoading(true);
     const [recipeResult, salesResult, productResult, inventory, reservationResult, fiscalConfigResult, returnsResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
-      supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
+      supabase.from("sales").select("*,sale_items(*)").in("status", ["draft", "issued"]).order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
       loadBatchStock(),
       reservationForInvoice
@@ -1370,6 +1373,33 @@ export function SalesPage() {
     setSaving(false);
     if (error) toast({ title: "No se pudo emitir la factura SAR", description: error.message, variant: "destructive" });
     else { toast({ title: `Factura SAR ${data?.factura?.numero_factura || ""} emitida` }); await load(); }
+  };
+
+  const cancelPendingSale = async () => {
+    if (!saleToCancel) return;
+    if (!cancelAccessCode.trim()) {
+      toast({ title: "Ingresa la clave de acceso", variant: "destructive" });
+      return;
+    }
+    setCancellingSale(true);
+    const { error } = await supabase.rpc("cancel_pending_sales_order", {
+      p_sale_id: saleToCancel.id,
+      p_access_code: cancelAccessCode,
+    });
+    setCancellingSale(false);
+    if (error) {
+      toast({ title: "No se pudo eliminar el comprobante pendiente", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({
+      title: "Comprobante pendiente eliminado",
+      description: saleToCancel.fiscal_invoice_id
+        ? "Se restauró el stock. El comprobante SAR y su correlativo se conservaron."
+        : "Se restauró el stock disponible.",
+    });
+    setSaleToCancel(null);
+    setCancelAccessCode("");
+    await load();
   };
 
   const openReturnDialog = async (sale: any) => {
@@ -1779,6 +1809,7 @@ export function SalesPage() {
               {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => void openSaleDetail(sale)}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
               {sale.status === "issued" && <Button size="sm" variant="outline" disabled={sale.payment_status !== "paid"} title={sale.payment_status !== "paid" ? "Solo se pueden reembolsar facturas pagadas." : undefined} onClick={() => void openReturnDialog(sale)}>Devolver</Button>}
               {sale.status === "draft" && <Button size="sm" disabled={!fiscalConfigReady || saving} onClick={() => void issueDraft(sale.id)}>Emitir</Button>}
+              {sale.payment_status === "pending" && <Button size="sm" variant="destructive" onClick={() => { setSaleToCancel(sale); setCancelAccessCode(""); }}><Trash2 className="mr-2 h-4 w-4" />Eliminar</Button>}
             </div>
             </div>
           ))}
@@ -1894,6 +1925,33 @@ export function SalesPage() {
               <Button variant="outline" disabled={savingReturn} onClick={() => setReturnDialogOpen(false)}>Cancelar</Button>
               <Button variant="destructive" disabled={savingReturn} onClick={() => void submitReturn()}>
                 {savingReturn ? "Registrando..." : "Registrar devolución y reembolso"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
+      <Dialog open={Boolean(saleToCancel)} onOpenChange={(open) => {
+        if (!open && !cancellingSale) {
+          setSaleToCancel(null);
+          setCancelAccessCode("");
+        }
+      }}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Eliminar comprobante pendiente</DialogTitle>
+            <p className="text-sm text-muted-foreground">
+              Se retirará de la lista activa y se restaurará el stock. Si ya fue emitido en SAR, el comprobante y su correlativo se conservarán.
+            </p>
+          </DialogHeader>
+          <div className="space-y-4">
+            <p className="text-sm font-medium">{saleToCancel?.invoice_number || "Borrador"} · {saleToCancel?.customer_name}</p>
+            <label className="block space-y-1.5 text-sm">Clave de acceso
+              <Input type="password" autoComplete="current-password" value={cancelAccessCode} onChange={(event) => setCancelAccessCode(event.target.value)} />
+            </label>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={cancellingSale} onClick={() => { setSaleToCancel(null); setCancelAccessCode(""); }}>Cancelar</Button>
+              <Button variant="destructive" disabled={cancellingSale} onClick={() => void cancelPendingSale()}>
+                {cancellingSale ? "Verificando..." : "Confirmar eliminación"}
               </Button>
             </div>
           </div>

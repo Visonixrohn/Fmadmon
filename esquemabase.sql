@@ -702,7 +702,7 @@ $$;
 create table if not exists public.sales (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
-  status text not null default 'draft' check (status in ('draft', 'issued')),
+  status text not null default 'draft' check (status in ('draft', 'issued', 'cancelled')),
   invoice_number text unique,
   invoice_date date,
   customer_name text not null default 'Consumidor Final',
@@ -721,10 +721,13 @@ create table if not exists public.sales (
   subtotal numeric(14, 2) not null default 0 check (subtotal >= 0),
   total numeric(14, 2) not null default 0 check (total >= 0),
   created_at timestamptz not null default now(),
+  cancelled_at timestamptz,
+  cancelled_by uuid references auth.users(id) on delete set null,
+  cancellation_reason text,
   issued_at timestamptz,
   check (
-    (status = 'draft' and invoice_number is null and invoice_date is null and issued_at is null)
-    or (status = 'issued' and invoice_number is not null and invoice_date is not null and issued_at is not null)
+    (status in ('draft', 'cancelled') and invoice_number is null and invoice_date is null and issued_at is null)
+    or (status in ('issued', 'cancelled') and invoice_number is not null and invoice_date is not null and issued_at is not null)
   )
 );
 
@@ -2203,6 +2206,59 @@ begin
 end;
 $$;
 
+create or replace function public.cancel_pending_sales_order(
+  p_sale_id uuid,
+  p_access_code text
+)
+returns jsonb
+language plpgsql
+security definer
+set search_path = ''
+as $$
+declare
+  v_owner uuid := auth.uid();
+  v_sale public.sales%rowtype;
+begin
+  if v_owner is null then
+    raise exception 'Debes iniciar sesión para eliminar comprobantes.';
+  end if;
+  if p_access_code is distinct from '8863' then
+    raise exception 'La clave de acceso no es válida.';
+  end if;
+
+  select * into v_sale
+  from public.sales
+  where id = p_sale_id and owner_id = v_owner
+  for update;
+  if not found then
+    raise exception 'No se encontró el comprobante.';
+  end if;
+  if v_sale.status not in ('draft', 'issued') or v_sale.payment_status <> 'pending' then
+    raise exception 'Solo se pueden eliminar comprobantes activos con pago pendiente.';
+  end if;
+
+  perform recipe.id
+  from public.recipes recipe
+  join public.sale_items item on item.recipe_id = recipe.id
+  where item.sale_id = v_sale.id
+  order by recipe.id
+  for update of recipe;
+
+  update public.sales
+  set status = 'cancelled',
+      cancelled_at = now(),
+      cancelled_by = v_owner,
+      cancellation_reason = 'Baja interna autorizada de comprobante con pago pendiente.'
+  where id = v_sale.id;
+
+  return jsonb_build_object(
+    'sale_id', v_sale.id,
+    'invoice_number', v_sale.invoice_number,
+    'fiscal_invoice_preserved', v_sale.fiscal_invoice_id is not null
+  );
+end;
+$$;
+
 create or replace function public.mark_sale_lost(p_sale_id uuid)
 returns void
 language plpgsql
@@ -3413,6 +3469,7 @@ revoke all on function public.record_purchase(text, date, jsonb) from public;
 revoke all on function public.mark_purchase_paid(uuid, text) from public;
 revoke all on function public.update_purchase(uuid, text, date, text, text, jsonb, boolean) from public;
 revoke all on function public.mark_sale_paid(uuid, text) from public;
+revoke all on function public.cancel_pending_sales_order(uuid, text) from public;
 revoke all on function public.mark_sale_lost(uuid) from public;
 revoke all on function public.record_expense(text, text, numeric, date, text, text) from public;
 revoke all on function public.mark_expense_paid(uuid, text) from public;
@@ -3434,6 +3491,7 @@ grant execute on function public.record_purchase(text, date, jsonb) to authentic
 grant execute on function public.mark_purchase_paid(uuid, text) to authenticated;
 grant execute on function public.update_purchase(uuid, text, date, text, text, jsonb, boolean) to authenticated;
 grant execute on function public.mark_sale_paid(uuid, text) to authenticated;
+grant execute on function public.cancel_pending_sales_order(uuid, text) to authenticated;
 grant execute on function public.mark_sale_lost(uuid) to authenticated;
 grant execute on function public.record_expense(text, text, numeric, date, text, text) to authenticated;
 grant execute on function public.mark_expense_paid(uuid, text) to authenticated;
