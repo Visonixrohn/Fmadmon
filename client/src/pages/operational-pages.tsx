@@ -21,10 +21,16 @@ import { Link } from "wouter";
 import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
 import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import {
+  calcularTotales,
   fetchPrintBranding,
   getBusinessLogoUrl,
   getBusinessName,
+  getInvoiceFiscalRates,
+  getLabelGravamen,
+  PrintFactura,
+  type LineaItem,
   type PrintBranding,
+  type TipoGravamen,
 } from "@/lib/factura-print";
 
 const currency = (value: number | string | null | undefined) =>
@@ -903,7 +909,7 @@ export function ProductionPage() {
   );
 }
 
-type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event" };
+type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event"; tipo_gravamen: TipoGravamen };
 
 function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBranding | null }) {
   const businessName = getBusinessName(null, branding);
@@ -982,14 +988,19 @@ export function SalesPage() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [sales, setSales] = useState<any[]>([]);
+  const [fiscalConfig, setFiscalConfig] = useState<any>(null);
   const [reservation, setReservation] = useState<any>(null);
   const [selectedSale, setSelectedSale] = useState<any>(null);
+  const [selectedFiscalInvoice, setSelectedFiscalInvoice] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
   const [customer, setCustomer] = useState("Consumidor Final");
   const [customerRtn, setCustomerRtn] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
   const [customerEmail, setCustomerEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [noOrdenExenta, setNoOrdenExenta] = useState("");
+  const [noConstanciaExonerado, setNoConstanciaExonerado] = useState("");
+  const [noRegistroSag, setNoRegistroSag] = useState("");
   const [notes, setNotes] = useState("");
   const [conditions, setConditions] = useState("Precios en Lempiras. Impuestos incluidos donde aplique.");
   const [customerSearch, setCustomerSearch] = useState("");
@@ -1005,6 +1016,7 @@ export function SalesPage() {
   const [lineProductId, setLineProductId] = useState("");
   const [lineQuantity, setLineQuantity] = useState("1");
   const [linePriceType, setLinePriceType] = useState<CartLine["price_type"]>("detail");
+  const [lineTaxType, setLineTaxType] = useState<TipoGravamen>("gravado_15");
   const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
   const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
@@ -1016,7 +1028,7 @@ export function SalesPage() {
 
   const load = async (reservationForInvoice = reservationId) => {
     setLoading(true);
-    const [recipeResult, salesResult, productResult, inventory, reservationResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult, fiscalConfigResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
@@ -1024,8 +1036,9 @@ export function SalesPage() {
       reservationForInvoice
         ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      supabase.from("datos_facturacion").select("*").order("updated_at", { ascending: false }).limit(1).maybeSingle(),
     ]);
-    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || fiscalConfigResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
     else {
       const recipeRows = recipeResult.data || [];
@@ -1038,6 +1051,7 @@ export function SalesPage() {
       setRecipes(recipeRows);
       setProducts(productRows);
       setSales(salesResult.data || []);
+      setFiscalConfig(fiscalConfigResult.data);
       if (reservationForInvoice) {
         const reserved = reservationResult.data;
         const product = productRows.find((item: any) => item.id === reserved?.web_product_id);
@@ -1051,7 +1065,7 @@ export function SalesPage() {
           setCustomerRtn(reserved.customer_rtn || "");
           setCustomerAddress(reserved.customer_address || "");
           setCustomerEmail(reserved.customer_email || "");
-          setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail" }]);
+          setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail", tipo_gravamen: "gravado_15" }]);
           setIsCreatingInvoice(true);
         }
       }
@@ -1081,7 +1095,39 @@ export function SalesPage() {
       : line.price_type === "wholesale" ? recipe?.price_wholesale : recipe?.price_event;
     return Number(price) || 0;
   };
-  const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line), 0);
+  const fiscalRates = getInvoiceFiscalRates(null, fiscalConfig);
+  const fiscalLines: LineaItem[] = cart.map((line, index) => ({
+    id: `${line.web_product_id}-${index}`,
+    descripcion: products.find((item) => item.id === line.web_product_id)?.name || "",
+    cantidad: line.quantity,
+    precioUnitario: priceFor(line),
+    descuento: 0,
+    tipoGravamen: line.tipo_gravamen,
+  }));
+  const fiscalTotals = calcularTotales(fiscalLines, fiscalRates);
+  const total = fiscalTotals.total;
+  const provisionalNumber = fiscalConfig
+    ? `${fiscalConfig.prefijo_establecimiento}-${fiscalConfig.prefijo_punto_emision}-${fiscalConfig.prefijo_tipo_doc}-${String(fiscalConfig.correlativo_actual).padStart(8, "0")}`
+    : null;
+  const fiscalPrefix = fiscalConfig
+    ? `${fiscalConfig.prefijo_establecimiento}-${fiscalConfig.prefijo_punto_emision}-${fiscalConfig.prefijo_tipo_doc}`
+    : "";
+  const rangeStart = fiscalConfig?.rango_inicio?.match(/^(\d{3}-\d{3}-\d{2})-(\d{8})$/);
+  const rangeEnd = fiscalConfig?.rango_fin?.match(/^(\d{3}-\d{3}-\d{2})-(\d{8})$/);
+  const nextCorrelative = Number(fiscalConfig?.correlativo_actual);
+  const fiscalConfigReady = Boolean(
+    fiscalConfig?.nombre &&
+    /^\d{14}$/.test(fiscalConfig.rtn) &&
+    fiscalConfig?.cai &&
+    fiscalConfig?.fecha_limite &&
+    fiscalConfig.fecha_limite >= today() &&
+    rangeStart &&
+    rangeEnd &&
+    rangeStart[1] === fiscalPrefix &&
+    rangeEnd[1] === fiscalPrefix &&
+    Number(rangeStart[2]) <= nextCorrelative &&
+    nextCorrelative <= Number(rangeEnd[2]),
+  );
 
   const customerOptions = useMemo(() => {
     const options = sales.map((item: any) => ({
@@ -1107,6 +1153,9 @@ export function SalesPage() {
     setCustomerAddress("");
     setCustomerEmail("");
     setPhone("");
+    setNoOrdenExenta("");
+    setNoConstanciaExonerado("");
+    setNoRegistroSag("");
     setNotes("");
     setConditions("Precios en Lempiras. Impuestos incluidos donde aplique.");
     setCustomerSearch("");
@@ -1147,7 +1196,12 @@ export function SalesPage() {
       toast({ title: "Existencias insuficientes", description: `${product.name}: disponibles ${product.available}.`, variant: "destructive" });
       return;
     }
-    const line: CartLine = { recipe_id: product.recipe_id, web_product_id: product.id, quantity, price_type: linePriceType };
+    const previousRecipeLine = cart.find((item) => item.recipe_id === product.recipe_id);
+    if (previousRecipeLine && previousRecipeLine.tipo_gravamen !== lineTaxType) {
+      toast({ title: "Usa la misma clasificación SAR para los productos de una misma receta.", variant: "destructive" });
+      return;
+    }
+    const line: CartLine = { recipe_id: product.recipe_id, web_product_id: product.id, quantity, price_type: linePriceType, tipo_gravamen: lineTaxType };
     if (!priceFor(line)) {
       toast({ title: `Este producto no tiene un precio configurado: ${product.name}`, variant: "destructive" });
       return;
@@ -1167,52 +1221,69 @@ export function SalesPage() {
       toast({ title: "Selecciona la cuenta bancaria para este cobro", variant: "destructive" });
       return;
     }
+    if (!customer.trim()) {
+      toast({ title: "Ingresa el nombre o razón social del cliente", variant: "destructive" });
+      return;
+    }
+    if (customerRtn.trim() && !/^\d{14}$/.test(customerRtn.replace(/\D/g, ""))) {
+      toast({ title: "El RTN del cliente debe contener 14 dígitos", variant: "destructive" });
+      return;
+    }
+    if (issue && !fiscalConfigReady) {
+      toast({ title: "Configura primero los datos fiscales del SAR", description: "Se requiere un CAI vigente y un rango de correlativos autorizado.", variant: "destructive" });
+      return;
+    }
+    if (issue && cart.some((line) => line.tipo_gravamen === "exonerado") &&
+        (!noOrdenExenta.trim() || !noConstanciaExonerado.trim())) {
+      toast({ title: "Completa los datos de exoneración", description: "Las líneas exoneradas requieren orden exenta y constancia de exoneración.", variant: "destructive" });
+      return;
+    }
     setSaving(true);
+    const taxTypesByRecipe = Object.fromEntries(cart.map((line) => [line.recipe_id, line.tipo_gravamen]));
+    const fiscalDetails = {
+      tax_types: taxTypesByRecipe,
+      no_orden_exenta: noOrdenExenta.trim() || null,
+      no_constancia_exonerado: noConstanciaExonerado.trim() || null,
+      no_registro_sag: noRegistroSag.trim() || null,
+      notes: notes.trim() || null,
+      conditions: conditions.trim() || null,
+    };
     const invoiceDetails = {
       customer_rtn: customerRtn.trim() || null,
       customer_address: customerAddress.trim() || null,
       customer_email: customerEmail.trim() || null,
       notes: notes.trim() || null,
       conditions: conditions.trim() || null,
+      fiscal_details: fiscalDetails,
       financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null,
     };
     if (reservation) {
-      const { data: saleId, error } = await supabase.rpc("complete_manual_reservation", {
+      const { data: result, error } = await supabase.rpc("complete_manual_reservation_sar", {
         p_reservation_id: reservation.id,
         p_customer_name: customer.trim() || reservation.customer_name,
         p_customer_phone: phone.trim() || null,
         p_payment_method: paymentMethod,
         p_payment_status: paymentStatus,
         p_price_type: cart[0].price_type,
+        p_customer_rtn: customerRtn.trim() || null,
+        p_customer_address: customerAddress.trim() || null,
+        p_customer_email: customerEmail.trim() || null,
+        p_fiscal_details: fiscalDetails,
+        p_financial_account_id: invoiceDetails.financial_account_id,
       });
       if (error) {
         setSaving(false);
         toast({ title: "No se pudo emitir la factura de la reservación", description: error.message, variant: "destructive" });
         return;
       }
-      if (!saleId) {
+      const saleId = result?.sale_id;
+      if (!saleId || !result?.factura?.numero_factura) {
         setSaving(false);
-        toast({ title: "No se pudo emitir la factura", description: "La operación no devolvió el comprobante creado.", variant: "destructive" });
-        return;
-      }
-      const { error: detailsError } = await supabase.from("sales")
-        .update(invoiceDetails)
-        .eq("id", saleId);
-      if (detailsError) {
-        setSaving(false);
-        toast({ title: "Factura emitida, pero no se guardaron todos sus datos", description: `${detailsError.message} Corrígelo desde el comprobante.`, variant: "destructive" });
-        setCart([]);
-        setReservation(null);
-        setIsCreatingInvoice(false);
-        setConfirmReservationSaleOpen(false);
-        const currentUrl = new URL(window.location.href);
-        currentUrl.searchParams.delete("reservation_id");
-        window.history.replaceState(null, "", currentUrl);
-        await load(null);
+        toast({ title: "No se pudo emitir la factura SAR", description: "La operación no devolvió un correlativo fiscal.", variant: "destructive" });
         return;
       }
       setSaving(false);
-      toast({ title: "Factura emitida y reservación completada" });
+      toast({ title: `Factura SAR ${result.factura.numero_factura} emitida y reservación completada` });
       setCart([]);
       setReservation(null);
       setIsCreatingInvoice(false);
@@ -1255,26 +1326,51 @@ export function SalesPage() {
         return;
       }
     }
+    let issuedNumber: string | null = null;
     if (issue) {
-      const { error: issueError } = await supabase.rpc("issue_sales_order", { p_sale_id: saleId });
+      const { data: issueResult, error: issueError } = await supabase.rpc("issue_sales_order_sar", { p_sale_id: saleId });
       if (issueError) {
         setSaving(false);
-        toast({ title: "Borrador guardado; no se pudo emitir", description: issueError.message, variant: "destructive" });
+        toast({ title: "Borrador guardado; no se pudo emitir la factura SAR", description: issueError.message, variant: "destructive" });
         await load();
         return;
       }
+      issuedNumber = issueResult?.factura?.numero_factura || null;
     }
     setSaving(false);
-    toast({ title: issue ? "Comprobante emitido" : "Borrador guardado" });
+    toast({ title: issue ? `Factura SAR ${issuedNumber || "emitida"}` : "Borrador guardado" });
     resetInvoiceForm();
     setIsCreatingInvoice(false);
     await load();
   };
 
   const issueDraft = async (saleId: string) => {
-    const { error } = await supabase.rpc("issue_sales_order", { p_sale_id: saleId });
-    if (error) toast({ title: "No se pudo emitir el comprobante", description: error.message, variant: "destructive" });
-    else { toast({ title: "Comprobante emitido" }); await load(); }
+    setSaving(true);
+    const { data, error } = await supabase.rpc("issue_sales_order_sar", { p_sale_id: saleId });
+    setSaving(false);
+    if (error) toast({ title: "No se pudo emitir la factura SAR", description: error.message, variant: "destructive" });
+    else { toast({ title: `Factura SAR ${data?.factura?.numero_factura || ""} emitida` }); await load(); }
+  };
+
+  const openSaleDetail = async (sale: any) => {
+    setSelectedSale(sale);
+    setSelectedFiscalInvoice(null);
+    if (sale.fiscal_invoice_id) {
+      const { data, error } = await supabase.from("facturas")
+        .select("*,detalle_facturas(*)")
+        .eq("id", sale.fiscal_invoice_id)
+        .maybeSingle();
+      if (error) {
+        toast({ title: "No se pudo cargar la factura SAR", description: error.message, variant: "destructive" });
+        return;
+      }
+      if (!data) {
+        toast({ title: "Factura fiscal no encontrada", description: "Revisa la migración SAR y el vínculo del comprobante.", variant: "destructive" });
+        return;
+      }
+      setSelectedFiscalInvoice(data);
+    }
+    setSaleDetailOpen(true);
   };
 
   return (
@@ -1290,6 +1386,26 @@ export function SalesPage() {
       {isCreatingInvoice && (
         <>
           {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
+          <Card className={fiscalConfigReady ? "border-primary/30" : "border-destructive/50"}>
+            <CardHeader className="pb-2">
+              <CardTitle className="text-base">Autorización fiscal SAR</CardTitle>
+            </CardHeader>
+            <CardContent className="space-y-2 text-sm">
+              {fiscalConfigReady ? <>
+                <div className="grid gap-2 sm:grid-cols-2">
+                  <p><strong>Emisor:</strong> {fiscalConfig.nombre_comercial || fiscalConfig.nombre} · RTN {fiscalConfig.rtn}</p>
+                  <p><strong>CAI:</strong> <span className="font-mono">{fiscalConfig.cai}</span></p>
+                  <p><strong>Rango:</strong> <span className="font-mono">{fiscalConfig.rango_inicio} — {fiscalConfig.rango_fin}</span></p>
+                  <p><strong>Fecha límite:</strong> {fiscalConfig.fecha_limite}</p>
+                  <p className="font-mono sm:col-span-2"><strong>Correlativo siguiente (estimado):</strong> {provisionalNumber}</p>
+                </div>
+                <p className="text-xs text-muted-foreground">El correlativo se confirma y avanza de forma atómica al emitir, según el rango autorizado y la configuración SAR.</p>
+              </> : <div className="space-y-2">
+                <p className="text-destructive">No hay una autorización fiscal completa y vigente. No se emitirá la factura hasta configurar el CAI, rango y correlativo.</p>
+                <Button size="sm" variant="outline" asChild><Link href="/administracion/configuracion-fiscal-sar">Abrir Configuración Fiscal / SAR</Link></Button>
+              </div>}
+            </CardContent>
+          </Card>
           <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_350px]">
             <div className="space-y-6">
               <Card>
@@ -1349,7 +1465,7 @@ export function SalesPage() {
                     </Popover>
                   </label>
                   <label className="space-y-1.5 text-sm">RTN
-                    <Input value={customerRtn} onChange={(event) => setCustomerRtn(event.target.value)} placeholder="RTN" />
+                    <Input value={customerRtn} maxLength={14} onChange={(event) => setCustomerRtn(event.target.value.replace(/\D/g, "").slice(0, 14))} placeholder="RTN (14 dígitos)" />
                   </label>
                   <label className="space-y-1.5 text-sm">Dirección
                     <Input value={customerAddress} onChange={(event) => setCustomerAddress(event.target.value)} placeholder="Dirección del cliente" />
@@ -1378,7 +1494,7 @@ export function SalesPage() {
                         const product = products.find((item) => item.id === line.web_product_id);
                         const unitPrice = priceFor(line);
                         return <div key={`${line.web_product_id}-${index}`} className="grid gap-2 border-b pb-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_90px_120px_120px_40px] sm:items-center sm:gap-3 sm:pb-2">
-                          <span className="min-w-0 truncate font-medium">{product?.name || "Producto"}</span>
+                          <span className="min-w-0 truncate font-medium">{product?.name || "Producto"}<small className="block text-muted-foreground">{getLabelGravamen(line.tipo_gravamen, fiscalRates)}</small></span>
                           <span className="text-sm sm:text-right">{line.quantity}</span>
                           <span className="text-sm sm:text-right">{currency(unitPrice)}</span>
                           <span className="font-medium sm:text-right">{currency(line.quantity * unitPrice)}</span>
@@ -1387,6 +1503,21 @@ export function SalesPage() {
                       })}
                     </div>
                   )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader><CardTitle>Datos SAR adicionales</CardTitle></CardHeader>
+                <CardContent className="grid gap-4 sm:grid-cols-2">
+                  <label className="space-y-1.5 text-sm">Número de orden exenta
+                    <Input value={noOrdenExenta} onChange={(event) => setNoOrdenExenta(event.target.value)} />
+                  </label>
+                  <label className="space-y-1.5 text-sm">Constancia de exonerado
+                    <Input value={noConstanciaExonerado} onChange={(event) => setNoConstanciaExonerado(event.target.value)} />
+                  </label>
+                  <label className="space-y-1.5 text-sm sm:col-span-2">Registro SAG (si aplica)
+                    <Input value={noRegistroSag} onChange={(event) => setNoRegistroSag(event.target.value)} />
+                  </label>
                 </CardContent>
               </Card>
 
@@ -1407,7 +1538,14 @@ export function SalesPage() {
               <CardHeader><CardTitle>Resumen</CardTitle></CardHeader>
               <CardContent className="space-y-4">
                 <div className="space-y-2 border-b pb-4 text-sm">
-                  <div className="flex justify-between"><span>Subtotal</span><span>{currency(total)}</span></div>
+                  <div className="flex justify-between"><span>Subtotal</span><span>{currency(fiscalTotals.subtotal)}</span></div>
+                  {fiscalTotals.exentos > 0 && <div className="flex justify-between"><span>Valores exentos</span><span>{currency(fiscalTotals.exentos)}</span></div>}
+                  {fiscalTotals.exonerados > 0 && <div className="flex justify-between"><span>Valores exonerados</span><span>{currency(fiscalTotals.exonerados)}</span></div>}
+                  {fiscalTotals.tasaCero > 0 && <div className="flex justify-between"><span>Valores tasa cero</span><span>{currency(fiscalTotals.tasaCero)}</span></div>}
+                  {fiscalTotals.grav15 > 0 && <div className="flex justify-between"><span>Gravable ISV {fiscalRates.tasa_isv_15 ?? 15}%</span><span>{currency(fiscalTotals.grav15)}</span></div>}
+                  {fiscalTotals.isv15 > 0 && <div className="flex justify-between"><span>ISV {fiscalRates.tasa_isv_15 ?? 15}%</span><span>{currency(fiscalTotals.isv15)}</span></div>}
+                  {fiscalTotals.grav18 > 0 && <div className="flex justify-between"><span>Gravable ISV {fiscalRates.tasa_isv_18 ?? 18}%</span><span>{currency(fiscalTotals.grav18)}</span></div>}
+                  {fiscalTotals.isv18 > 0 && <div className="flex justify-between"><span>ISV {fiscalRates.tasa_isv_18 ?? 18}%</span><span>{currency(fiscalTotals.isv18)}</span></div>}
                   <div className="flex justify-between text-lg font-bold"><span>TOTAL</span><span>{currency(total)}</span></div>
                   <p className="text-right text-xs text-muted-foreground">{cart.reduce((sum, line) => sum + line.quantity, 0)} ítems</p>
                 </div>
@@ -1426,7 +1564,7 @@ export function SalesPage() {
                 {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
                 <div className="space-y-2 pt-2">
                   {!reservation && <Button className="w-full" variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
-                  <Button className="w-full" disabled={saving || !cart.length} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>
+                  <Button className="w-full" disabled={saving || !cart.length || !fiscalConfigReady} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>
                     <ClipboardList className="mr-2 h-4 w-4" />{saving ? "Procesando..." : "Emitir factura"}
                   </Button>
                 </div>
@@ -1453,10 +1591,26 @@ export function SalesPage() {
                       <SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent>
                     </Select>
                   </label>
+                  <label className="space-y-1.5 text-sm">Clasificación SAR / ISV
+                    <Select value={lineTaxType} onValueChange={(value) => setLineTaxType(value as TipoGravamen)}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent>{(["gravado_15", "gravado_18", "exento", "exonerado", "tasa_cero"] as TipoGravamen[]).map((taxType) => (
+                        <SelectItem key={taxType} value={taxType}>{getLabelGravamen(taxType, fiscalRates)}</SelectItem>
+                      ))}</SelectContent>
+                    </Select>
+                  </label>
                   <label className="space-y-1.5 text-sm">Cantidad
                     <Input type="number" min="1" step="1" value={lineQuantity} onChange={(event) => setLineQuantity(event.target.value)} />
                   </label>
                 </div>
+                <label className="block space-y-1.5 text-sm">Clasificación SAR / ISV
+                  <Select value={lineTaxType} onValueChange={(value) => setLineTaxType(value as TipoGravamen)}>
+                    <SelectTrigger><SelectValue /></SelectTrigger>
+                    <SelectContent>{(["gravado_15", "gravado_18", "exento", "exonerado", "tasa_cero"] as TipoGravamen[]).map((taxType) => (
+                      <SelectItem key={taxType} value={taxType}>{getLabelGravamen(taxType, fiscalRates)}</SelectItem>
+                    ))}</SelectContent>
+                  </Select>
+                </label>
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="outline" onClick={() => setLineDialogOpen(false)}>Cancelar</Button>
                   <Button type="button" onClick={addInvoiceLine}>Agregar ítem</Button>
@@ -1493,8 +1647,8 @@ export function SalesPage() {
               </div>
             <div className="flex items-center gap-2">
               <span className="font-semibold">{currency(sale.total)}</span>
-              {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => { setSelectedSale(sale); setSaleDetailOpen(true); }}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
-              {sale.status === "draft" && <Button size="sm" onClick={() => issueDraft(sale.id)}>Emitir</Button>}
+              {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => void openSaleDetail(sale)}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
+              {sale.status === "draft" && <Button size="sm" disabled={!fiscalConfigReady || saving} onClick={() => void issueDraft(sale.id)}>Emitir</Button>}
             </div>
             </div>
           ))}
@@ -1505,7 +1659,38 @@ export function SalesPage() {
           <DialogHeader><DialogTitle>Detalle del comprobante {selectedSale?.invoice_number}</DialogTitle></DialogHeader>
           {selectedSale && (
             <>
-            <div ref={receiptRef}><InternalReceipt sale={selectedSale} branding={printBranding} /></div>
+            <div ref={receiptRef}>
+              {selectedFiscalInvoice ? <>
+                <PrintFactura
+                  factura={{
+                    ...selectedFiscalInvoice,
+                    payment_method: selectedSale.payment_method,
+                    payment_status: selectedSale.payment_status,
+                    notas: selectedSale.notes,
+                    condiciones: selectedSale.conditions,
+                    cliente_telefono: selectedSale.customer_phone,
+                  }}
+                  dfact={fiscalConfig}
+                  branding={printBranding}
+                  lineas={(selectedFiscalInvoice.detalle_facturas || [])
+                    .sort((a: any, b: any) => a.linea - b.linea)
+                    .map((item: any) => ({
+                      id: item.id,
+                      descripcion: item.descripcion,
+                      cantidad: Number(item.cantidad),
+                      precioUnitario: Number(item.precio_unitario),
+                      descuento: Number(item.descuento),
+                      tipoGravamen: item.tipo_gravamen as TipoGravamen,
+                    }))}
+                />
+              </> : <InternalReceipt sale={selectedSale} branding={printBranding} />}
+            </div>
+            {selectedFiscalInvoice && <div className="rounded-md border p-3 text-sm">
+              <p><strong>Método de pago:</strong> {paymentMethodLabels[selectedSale.payment_method] || selectedSale.payment_method}</p>
+              <p><strong>Estado de pago:</strong> {selectedSale.payment_status === "paid" ? "Pagado" : "Pendiente"}</p>
+              {selectedSale.notes && <p><strong>Notas:</strong> {selectedSale.notes}</p>}
+              {selectedSale.conditions && <p><strong>Condiciones:</strong> {selectedSale.conditions}</p>}
+            </div>}
             <div className="flex justify-end">
               <Button onClick={() => printReceipt()}><Printer className="mr-2 h-4 w-4" />Reimprimir factura</Button>
             </div>

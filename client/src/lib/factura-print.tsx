@@ -228,6 +228,13 @@ export function PrintFactura({
             Dirección:{" "}
             {factura.clienteDireccion || factura.cliente_direccion || "—"}
           </p>
+          {(factura.cliente_telefono || factura.cliente_email) && (
+            <p>
+              {factura.cliente_telefono && `Tel: ${factura.cliente_telefono}`}
+              {factura.cliente_telefono && factura.cliente_email ? " · " : ""}
+              {factura.cliente_email && `Email: ${factura.cliente_email}`}
+            </p>
+          )}
           <p style={{ marginTop: "8px" }}>
             Fecha Emisión:{" "}
             {factura.fecha_hora_emision
@@ -370,6 +377,31 @@ export function PrintFactura({
           {factura.noRegistroSag || factura.no_registro_sag || "—"}
         </p>
       </div>
+
+      {(factura.payment_method || factura.payment_status || factura.notas || factura.condiciones) && (
+        <div style={{ marginTop: "12px", fontSize: "11px" }}>
+          {factura.payment_method && (
+            <p>
+              Método de pago:{" "}
+              {({
+                cash: "Efectivo",
+                transfer: "Transferencia",
+                card: "Tarjeta",
+                other: "Otro",
+              } as Record<string, string>)[factura.payment_method] ??
+                factura.payment_method}
+            </p>
+          )}
+          {factura.payment_status && (
+            <p>
+              Estado de pago:{" "}
+              {factura.payment_status === "paid" ? "Pagado" : "Pendiente"}
+            </p>
+          )}
+          {factura.notas && <p>Notas: {factura.notas}</p>}
+          {factura.condiciones && <p>Condiciones: {factura.condiciones}</p>}
+        </div>
+      )}
 
       <div style={{ flex: 1 }} />
 
