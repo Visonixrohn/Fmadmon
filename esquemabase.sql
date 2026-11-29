@@ -705,7 +705,7 @@ create table if not exists public.sales (
   status text not null default 'draft' check (status in ('draft', 'issued')),
   invoice_number text unique,
   invoice_date date,
-  customer_name text not null default 'Cliente general',
+  customer_name text not null default 'Consumidor Final',
   customer_phone text,
   payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'card', 'other')),
   payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
@@ -906,11 +906,24 @@ where s.id = si.sale_id
   and si.recipe_id = ac.recipe_id
   and not si.cost_recorded;
 
+create table if not exists public.suppliers (
+  id uuid primary key default gen_random_uuid(),
+  owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  name text not null check (length(btrim(name)) > 0),
+  rtn text,
+  phone text,
+  location text,
+  website text,
+  created_at timestamptz not null default now(),
+  updated_at timestamptz not null default now()
+);
+
 create table if not exists public.purchases (
   id uuid primary key default gen_random_uuid(),
   owner_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
   purchase_number text not null unique,
   supplier_name text not null default 'Proveedor general',
+  supplier_id uuid references public.suppliers(id) on delete set null,
   purchase_date date not null default current_date,
   payment_status text not null default 'paid' check (payment_status in ('paid', 'pending')),
   payment_method text not null default 'cash' check (payment_method in ('cash', 'transfer', 'card', 'other')),
@@ -1054,6 +1067,8 @@ create index if not exists sale_items_recipe_idx on public.sale_items(recipe_id)
 create index if not exists cotizaciones_created_at_idx on public.cotizaciones(created_at desc);
 create index if not exists detalle_cotizaciones_cotizacion_idx on public.detalle_cotizaciones(cotizacion_id, linea);
 create index if not exists purchases_date_idx on public.purchases(purchase_date desc);
+create index if not exists purchases_supplier_id_idx on public.purchases(supplier_id);
+create index if not exists suppliers_name_idx on public.suppliers(name);
 create index if not exists purchase_items_purchase_idx on public.purchase_items(purchase_id);
 create index if not exists expenses_date_idx on public.expenses(expense_date desc);
 create index if not exists additional_incomes_date_idx on public.additional_incomes(income_date desc);
@@ -1085,6 +1100,7 @@ alter table public.cotizaciones enable row level security;
 alter table public.detalle_cotizaciones enable row level security;
 alter table public.sales enable row level security;
 alter table public.sale_items enable row level security;
+alter table public.suppliers enable row level security;
 alter table public.purchases enable row level security;
 alter table public.purchase_items enable row level security;
 alter table public.expenses enable row level security;
@@ -1180,6 +1196,10 @@ drop policy if exists "Authenticated users manage shared purchases" on public.pu
 create policy "Authenticated users manage shared purchases" on public.purchases
   for all to authenticated using (true) with check (true);
 
+drop policy if exists "Authenticated users manage shared suppliers" on public.suppliers;
+create policy "Authenticated users manage shared suppliers" on public.suppliers
+  for all to authenticated using (true) with check (true);
+
 drop policy if exists "Authenticated users manage shared purchase items" on public.purchase_items;
 create policy "Authenticated users manage shared purchase items" on public.purchase_items
   for all to authenticated using (true) with check (true);
@@ -1254,7 +1274,7 @@ begin
 end;
 $$;
 
-grant select, insert, update, delete on public.materials, public.indirects, public.utensils, public.inventory_takes, public.inventory_take_items, public.recipes, public.recipe_items, public.recipe_indirects, public.recipe_utensils, public.batches, public.datos_facturacion, public.facturas, public.detalle_facturas, public.cotizaciones, public.detalle_cotizaciones, public.sales, public.sale_items, public.purchases, public.purchase_items, public.expenses, public.additional_incomes, public.collection_reminders, public.finance_settings, public.web_settings, public.web_products, public.web_product_batches, public.manual_reservations, public.business_loans, public.business_loan_repayments to authenticated;
+grant select, insert, update, delete on public.materials, public.indirects, public.utensils, public.inventory_takes, public.inventory_take_items, public.recipes, public.recipe_items, public.recipe_indirects, public.recipe_utensils, public.batches, public.datos_facturacion, public.facturas, public.detalle_facturas, public.cotizaciones, public.detalle_cotizaciones, public.sales, public.sale_items, public.suppliers, public.purchases, public.purchase_items, public.expenses, public.additional_incomes, public.collection_reminders, public.finance_settings, public.web_settings, public.web_products, public.web_product_batches, public.manual_reservations, public.business_loans, public.business_loan_repayments to authenticated;
 grant select on public.web_orders, public.web_order_items to authenticated;
 grant select, insert, update, delete on public.custom_orders to authenticated;
 grant select, insert, update, delete on public.promotion_events to authenticated;

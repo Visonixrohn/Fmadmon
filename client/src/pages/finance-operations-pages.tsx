@@ -7,6 +7,7 @@ import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { BankAccountField } from "@/components/bank-account-field";
+import { ArrowUpRight, Pencil, Plus, Search, Trash2 } from "lucide-react";
 
 const currency = (value: number | string | null | undefined) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
@@ -18,7 +19,188 @@ type PurchaseType = "materials" | "indirects" | "utensils";
 type PurchaseItemDraft = { item_type: PurchaseType; item_id: string; quantity: string; total_cost: string };
 type PaymentMethod = typeof paymentMethods[number];
 type PendingPurchasePayment = { id: string; method: PaymentMethod; accountId: string };
+type Supplier = {
+  id: string;
+  name: string;
+  rtn: string | null;
+  phone: string | null;
+  location: string | null;
+  website: string | null;
+};
+type SupplierForm = { name: string; rtn: string; phone: string; location: string; website: string };
+const emptySupplier = (): SupplierForm => ({ name: "", rtn: "", phone: "", location: "", website: "" });
 const newPurchaseItem = (): PurchaseItemDraft => ({ item_type: "materials", item_id: "", quantity: "", total_cost: "" });
+
+function supplierWebsiteUrl(value: string | null | undefined) {
+  if (!value?.trim()) return null;
+  const withProtocol = /^https?:\/\//i.test(value) ? value : `https://${value}`;
+  try {
+    const url = new URL(withProtocol);
+    return ["http:", "https:"].includes(url.protocol) ? url.toString() : null;
+  } catch {
+    return null;
+  }
+}
+
+export function SuppliersPage() {
+  const { toast } = useToast();
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [purchases, setPurchases] = useState<any[]>([]);
+  const [query, setQuery] = useState("");
+  const [loading, setLoading] = useState(true);
+  const [saving, setSaving] = useState(false);
+  const [dialogOpen, setDialogOpen] = useState(false);
+  const [editing, setEditing] = useState<Supplier | null>(null);
+  const [selected, setSelected] = useState<Supplier | null>(null);
+  const [form, setForm] = useState<SupplierForm>(emptySupplier());
+
+  const load = async () => {
+    setLoading(true);
+    const [supplierResult, purchaseResult] = await Promise.all([
+      supabase.from("suppliers").select("id,name,rtn,phone,location,website").order("name"),
+      supabase.from("purchases").select("id,supplier_id,purchase_number,supplier_name,purchase_date,total,payment_status,purchase_items(item_name,quantity,unit_label,line_total)").order("purchase_date", { ascending: false }).limit(1000),
+    ]);
+    const error = supplierResult.error || purchaseResult.error;
+    if (error) toast({ title: "No se pudieron cargar proveedores", description: error.message, variant: "destructive" });
+    else {
+      setSuppliers((supplierResult.data || []) as Supplier[]);
+      setPurchases(purchaseResult.data || []);
+    }
+    setLoading(false);
+  };
+  useEffect(() => { void load(); }, []);
+
+  const begin = (supplier?: Supplier) => {
+    setEditing(supplier || null);
+    setForm(supplier ? {
+      name: supplier.name,
+      rtn: supplier.rtn || "",
+      phone: supplier.phone || "",
+      location: supplier.location || "",
+      website: supplier.website || "",
+    } : emptySupplier());
+    setDialogOpen(true);
+  };
+
+  const save = async () => {
+    if (!form.name.trim()) {
+      toast({ title: "El nombre o razón social es obligatorio", variant: "destructive" });
+      return;
+    }
+    setSaving(true);
+    const payload = {
+      name: form.name.trim(),
+      rtn: form.rtn.trim() || null,
+      phone: form.phone.trim() || null,
+      location: form.location.trim() || null,
+      website: form.website.trim() || null,
+    };
+    const result = editing
+      ? await supabase.from("suppliers").update(payload).eq("id", editing.id)
+      : await supabase.from("suppliers").insert(payload);
+    setSaving(false);
+    if (result.error) {
+      toast({ title: "No se pudo guardar el proveedor", description: result.error.message, variant: "destructive" });
+      return;
+    }
+    toast({ title: editing ? "Proveedor actualizado" : "Proveedor creado" });
+    setDialogOpen(false);
+    await load();
+  };
+
+  const remove = async (supplier: Supplier) => {
+    if (!confirm(`¿Eliminar el proveedor "${supplier.name}"? Sus compras se conservarán en el historial.`)) return;
+    const { error } = await supabase.from("suppliers").delete().eq("id", supplier.id);
+    if (error) toast({ title: "No se pudo eliminar el proveedor", description: error.message, variant: "destructive" });
+    else {
+      toast({ title: "Proveedor eliminado" });
+      if (selected?.id === supplier.id) setSelected(null);
+      await load();
+    }
+  };
+
+  const visible = suppliers.filter((supplier) =>
+    [supplier.name, supplier.rtn, supplier.phone, supplier.location]
+      .some((value) => String(value || "").toLowerCase().includes(query.trim().toLowerCase())),
+  );
+  const selectedPurchases = selected ? purchases.filter((purchase) => purchase.supplier_id === selected.id) : [];
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div><h1 className="text-2xl font-bold">Proveedores</h1><p className="mt-1 text-sm text-muted-foreground">Datos de contacto e historial de compras vinculadas.</p></div>
+        <Button onClick={() => begin()}><Plus className="mr-2 h-4 w-4" />Nuevo proveedor</Button>
+      </div>
+      <div className="relative max-w-lg">
+        <Search className="absolute left-3 top-1/2 h-4 w-4 -translate-y-1/2 text-muted-foreground" />
+        <Input className="pl-9" value={query} onChange={(event) => setQuery(event.target.value)} placeholder="Buscar por nombre, RTN, teléfono o ubicación..." aria-label="Buscar proveedores" />
+      </div>
+      {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Cargando proveedores...</p> : visible.length === 0 ? (
+        <Card><CardContent className="py-10 text-center text-sm text-muted-foreground">{suppliers.length ? "No hay proveedores que coincidan." : "Aún no hay proveedores registrados."}</CardContent></Card>
+      ) : (
+        <div className="space-y-3">
+          {visible.map((supplier) => {
+            const count = purchases.filter((purchase) => purchase.supplier_id === supplier.id).length;
+            const website = supplierWebsiteUrl(supplier.website);
+            return <Card key={supplier.id}><CardContent className="flex flex-wrap items-center gap-4 p-4">
+              <div className="min-w-52 flex-1">
+                <h2 className="font-semibold">{supplier.name}</h2>
+                <p className="text-sm text-muted-foreground">{supplier.rtn ? `RTN: ${supplier.rtn}` : "Sin RTN"}{supplier.phone ? ` · ${supplier.phone}` : ""}</p>
+                {supplier.location && <p className="text-sm text-muted-foreground">{supplier.location}</p>}
+              </div>
+              <Button size="sm" variant="outline" onClick={() => setSelected(supplier)}>Compras ({count})</Button>
+              {website && <Button size="sm" variant="outline" asChild><a href={website} target="_blank" rel="noopener noreferrer">Ir al sitio<ArrowUpRight className="ml-1 h-4 w-4" /></a></Button>}
+              <Button size="icon" variant="ghost" aria-label={`Editar ${supplier.name}`} onClick={() => begin(supplier)}><Pencil className="h-4 w-4" /></Button>
+              <Button size="icon" variant="ghost" aria-label={`Eliminar ${supplier.name}`} onClick={() => void remove(supplier)}><Trash2 className="h-4 w-4 text-destructive" /></Button>
+            </CardContent></Card>;
+          })}
+        </div>
+      )}
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader><DialogTitle>{editing ? "Editar proveedor" : "Nuevo proveedor"}</DialogTitle></DialogHeader>
+          <div className="grid gap-3 sm:grid-cols-2">
+            <label className="space-y-1.5 text-sm sm:col-span-2">Nombre o razón social *
+              <Input value={form.name} onChange={(event) => setForm({ ...form, name: event.target.value })} />
+            </label>
+            <label className="space-y-1.5 text-sm">RTN
+              <Input value={form.rtn || ""} onChange={(event) => setForm({ ...form, rtn: event.target.value })} maxLength={14} />
+            </label>
+            <label className="space-y-1.5 text-sm">Teléfono
+              <Input value={form.phone || ""} onChange={(event) => setForm({ ...form, phone: event.target.value })} />
+            </label>
+            <label className="space-y-1.5 text-sm sm:col-span-2">Ubicación
+              <Input value={form.location || ""} onChange={(event) => setForm({ ...form, location: event.target.value })} />
+            </label>
+            <label className="space-y-1.5 text-sm sm:col-span-2">Sitio web
+              <Input value={form.website || ""} onChange={(event) => setForm({ ...form, website: event.target.value })} placeholder="https://ejemplo.com" />
+            </label>
+          </div>
+          <div className="flex justify-end gap-2">
+            <Button variant="outline" onClick={() => setDialogOpen(false)}>Cancelar</Button>
+            <Button disabled={saving} onClick={() => void save()}>{saving ? "Guardando..." : "Guardar proveedor"}</Button>
+          </div>
+        </DialogContent>
+      </Dialog>
+
+      <Dialog open={Boolean(selected)} onOpenChange={(open) => { if (!open) setSelected(null); }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+          <DialogHeader><DialogTitle>Historial de compras · {selected?.name}</DialogTitle></DialogHeader>
+          {selectedPurchases.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay compras vinculadas a este proveedor.</p> : (
+            <div className="space-y-3">
+              {selectedPurchases.map((purchase) => <div key={purchase.id} className="rounded-lg border p-3">
+                <div className="flex justify-between gap-3"><strong>{purchase.purchase_number}</strong><strong>{currency(purchase.total)}</strong></div>
+                <p className="text-sm text-muted-foreground">{purchase.purchase_date} · {purchase.payment_status === "paid" ? "Pagada" : "Pendiente"}</p>
+                {(purchase.purchase_items || []).map((item: any) => <p key={item.item_name} className="mt-1 flex justify-between gap-3 text-sm"><span>{item.item_name} × {item.quantity} {item.unit_label}</span><span>{currency(item.line_total)}</span></p>)}
+              </div>)}
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
+    </div>
+  );
+}
 
 export function PurchasesPage() {
   const { toast } = useToast();
@@ -26,6 +208,8 @@ export function PurchasesPage() {
   const [materials, setMaterials] = useState<any[]>([]);
   const [indirects, setIndirects] = useState<any[]>([]);
   const [utensils, setUtensils] = useState<any[]>([]);
+  const [suppliers, setSuppliers] = useState<Supplier[]>([]);
+  const [supplierId, setSupplierId] = useState("");
   const [open, setOpen] = useState(false);
   const [expenseOpen, setExpenseOpen] = useState(false);
   const [supplier, setSupplier] = useState("");
@@ -43,19 +227,21 @@ export function PurchasesPage() {
 
   const load = async () => {
     setLoading(true);
-    const [purchaseResult, materialResult, indirectResult, utensilResult] = await Promise.all([
+    const [purchaseResult, materialResult, indirectResult, utensilResult, suppliersResult] = await Promise.all([
       supabase.from("purchases").select("*,purchase_items(*)").order("purchase_date", { ascending: false }).limit(200),
       supabase.from("materials").select("id,name,unit,unit_cost").order("name"),
       supabase.from("indirects").select("id,name,measure_unit,unit_cost").order("name"),
       supabase.from("utensils").select("id,name,useful_life,cost").order("name"),
+      supabase.from("suppliers").select("id,name,rtn,phone,location,website").order("name"),
     ]);
-    const error = purchaseResult.error || materialResult.error || indirectResult.error || utensilResult.error;
+    const error = purchaseResult.error || materialResult.error || indirectResult.error || utensilResult.error || suppliersResult.error;
     if (error) toast({ title: "No se pudieron cargar las compras", description: error.message, variant: "destructive" });
     else {
       setPurchases(purchaseResult.data || []);
       setMaterials(materialResult.data || []);
       setIndirects(indirectResult.data || []);
       setUtensils(utensilResult.data || []);
+      setSuppliers((suppliersResult.data || []) as Supplier[]);
     }
     setLoading(false);
   };
@@ -105,8 +291,10 @@ export function PurchasesPage() {
       quantity: Number(line.quantity),
       unit_cost: unitCost(line),
     }));
+    const selectedSupplier = suppliers.find((item) => item.id === supplierId);
+    const supplierName = selectedSupplier?.name || supplier.trim() || "Proveedor general";
     const { data: purchase, error } = await supabase.rpc("record_purchase", {
-      p_supplier_name: supplier.trim() || "Proveedor general",
+      p_supplier_name: supplierName,
       p_purchase_date: purchaseDate,
       p_payment_status: paymentStatus,
       p_payment_method: paymentMethod,
@@ -118,21 +306,37 @@ export function PurchasesPage() {
       return;
     }
     if (purchase?.id) {
-      const { error: accountError } = await supabase.from("purchases")
-        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+      const { error: supplierError } = await supabase.from("purchases")
+        .update({ supplier_id: selectedSupplier?.id || null })
         .eq("id", purchase.id);
-      if (accountError) {
-        toast({ title: "Compra guardada, pero no se asignó la cuenta bancaria", description: `${accountError.message} Si quedó pagada, asígnala desde el libro diario; si está pendiente, selecciónala al marcar el pago.`, variant: "destructive" });
+      if (supplierError) {
+        toast({ title: "Compra guardada, pero no se vinculó al proveedor", description: supplierError.message, variant: "destructive" });
         setOpen(false);
         setSupplier("");
+        setSupplierId("");
         setPaymentAccountId("");
         setLines([newPurchaseItem()]);
         await load();
         return;
       }
+      if (["transfer", "card"].includes(paymentMethod)) {
+        const { error: accountError } = await supabase.from("purchases")
+          .update({ financial_account_id: paymentAccountId })
+          .eq("id", purchase.id);
+        if (accountError) {
+          toast({ title: "Compra guardada, pero no se asignó la cuenta bancaria", description: `${accountError.message} Asígnala desde el libro diario.`, variant: "destructive" });
+          setOpen(false);
+          setSupplier("");
+          setSupplierId("");
+          setPaymentAccountId("");
+          setLines([newPurchaseItem()]);
+          await load();
+          return;
+        }
+      }
     }
     toast({ title: "Compra registrada; costos e inventarios actualizados", description: currency(total) });
-    setOpen(false); setSupplier(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setPaymentAccountId(""); setLines([newPurchaseItem()]);
+    setOpen(false); setSupplier(""); setSupplierId(""); setPurchaseDate(today()); setPaymentStatus("paid"); setPaymentMethod("cash"); setPaymentAccountId(""); setLines([newPurchaseItem()]);
     await load();
   };
 
@@ -228,7 +432,7 @@ export function PurchasesPage() {
         {loading ? <p className="text-sm text-muted-foreground">Cargando compras...</p> : purchases.length === 0 ? <p className="py-8 text-center text-sm text-muted-foreground">No hay compras registradas.</p> : purchases.map((purchase) => (
           <div key={purchase.id} className="rounded-lg border p-4">
             <div className="flex flex-wrap items-start justify-between gap-3">
-              <div><p className="font-semibold">{purchase.purchase_number} · {purchase.supplier_name}</p><p className="text-sm text-muted-foreground">{purchase.purchase_date} · {methodLabels[purchase.payment_method] || purchase.payment_method}</p></div>
+              <div><p className="font-semibold">{purchase.purchase_number} · {suppliers.find((item) => item.id === purchase.supplier_id)?.name || purchase.supplier_name}</p><p className="text-sm text-muted-foreground">{purchase.purchase_date} · {methodLabels[purchase.payment_method] || purchase.payment_method}</p></div>
               <div className="text-right"><p className="font-bold">{currency(purchase.total)}</p><p className={`text-xs ${purchase.payment_status === "paid" ? "text-green-700" : "text-amber-700"}`}>{purchase.payment_status === "paid" ? "Pagada" : "Pendiente"}</p></div>
             </div>
             <div className="my-3 space-y-1 border-y py-3">{(purchase.purchase_items || []).map((item: any) => <p key={item.id} className="flex justify-between gap-3 text-sm"><span>{item.item_name} · {item.quantity} {item.unit_label} × {currency(item.unit_cost)}</span><strong>{currency(item.line_total)}</strong></p>)}</div>
@@ -242,7 +446,19 @@ export function PurchasesPage() {
       <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[92vh] w-[96vw] overflow-y-auto sm:max-w-5xl">
         <DialogHeader><DialogTitle>Registrar compra</DialogTitle></DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
-          <label className="space-y-1.5 text-sm">Proveedor<Input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Proveedor general" /></label>
+          <label className="space-y-1.5 text-sm">Proveedor registrado
+            <Select value={supplierId || "none"} onValueChange={(value) => { setSupplierId(value === "none" ? "" : value); setSupplier(""); }}>
+              <SelectTrigger><SelectValue placeholder="Selecciona proveedor" /></SelectTrigger>
+              <SelectContent>
+                <SelectItem value="none">Proveedor general / otro</SelectItem>
+                {suppliers.map((item) => <SelectItem key={item.id} value={item.id}>{item.name}{item.rtn ? ` · RTN ${item.rtn}` : ""}</SelectItem>)}
+              </SelectContent>
+            </Select>
+          </label>
+          {!supplierId && <label className="space-y-1.5 text-sm">Nombre del proveedor (opcional)
+            <Input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Proveedor general" />
+          </label>}
+          {supplierId && <p className="self-end text-sm text-muted-foreground">{suppliers.find((item) => item.id === supplierId)?.rtn ? `RTN: ${suppliers.find((item) => item.id === supplierId)?.rtn}` : "Proveedor guardado"}</p>}
           <label className="space-y-1.5 text-sm">Fecha<Input type="date" value={purchaseDate} onChange={(e) => setPurchaseDate(e.target.value)} /></label>
           <label className="space-y-1.5 text-sm">Estado de pago<Select value={paymentStatus} onValueChange={setPaymentStatus}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="paid">Pagada</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent></Select></label>
           <label className="space-y-1.5 text-sm">Forma de pago<Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{methodLabels[method]}</SelectItem>)}</SelectContent></Select></label>

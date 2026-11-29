@@ -22,7 +22,7 @@ import {
 } from "@/pages/operational-pages";
 import { InventoryTakesPage, SoapStockPage } from "@/pages/inventory-pages";
 import { CollectionRemindersPage, CustomOrdersPage, ReservationsPage } from "@/pages/commercial-pages";
-import { ExpensesPage, LoansPage, PurchasesPage } from "@/pages/finance-operations-pages";
+import { ExpensesPage, LoansPage, PurchasesPage, SuppliersPage } from "@/pages/finance-operations-pages";
 import Cotizar from "@/pages/cotizar";
 import ConfiguracionFiscalSar from "@/pages/configuracion-fiscal-sar";
 import NotFound from "@/pages/not-found";
@@ -97,6 +97,9 @@ function Router() {
       <Route path="/ventas/compras">
         {() => <PurchasesPage />}
       </Route>
+      <Route path="/ventas/proveedores">
+        {() => <SuppliersPage />}
+      </Route>
       <Route path="/ventas/gastos">
         {() => <ExpensesPage />}
       </Route>
@@ -167,6 +170,7 @@ const searchRoutes = [
   ["Crear cotización", "/cotizar"],
   ["Cobros pendientes", "/ventas/cobros"],
   ["Compras", "/ventas/compras"],
+  ["Proveedores", "/ventas/proveedores"],
   ["Gastos", "/ventas/gastos"],
   ["Prestado", "/ventas/prestado"],
   ["Finanzas", "/ventas/finanzas"],

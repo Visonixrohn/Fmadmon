@@ -35,6 +35,7 @@ const groups: { title: string; items: NavItem[] }[] = [
     { title: "Facturación", url: "/ventas/facturacion", icon: ReceiptText },
     { title: "Cobros pendientes", url: "/ventas/cobros", icon: WalletCards },
     { title: "Compras", url: "/ventas/compras", icon: ShoppingCart },
+    { title: "Proveedores", url: "/ventas/proveedores", icon: Store },
     { title: "Gastos", url: "/ventas/gastos", icon: Receipt },
     { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
     { title: "Prestado", url: "/ventas/prestado", icon: TrendingDown },
