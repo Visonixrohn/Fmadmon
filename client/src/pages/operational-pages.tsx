@@ -15,9 +15,11 @@ import {
   Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
 } from "@/components/ui/select";
 import { BankAccountField } from "@/components/bank-account-field";
-import { Eye, FilePlus2, Pencil, Printer, Trash2 } from "lucide-react";
+import { Check, ChevronsUpDown, ClipboardList, Eye, FilePlus2, Pencil, Printer, Search, Trash2 } from "lucide-react";
 import { useReactToPrint } from "react-to-print";
 import { Link } from "wouter";
+import { Popover, PopoverContent, PopoverTrigger } from "@/components/ui/popover";
+import { Command, CommandEmpty, CommandGroup, CommandInput, CommandItem, CommandList } from "@/components/ui/command";
 import {
   fetchPrintBranding,
   getBusinessLogoUrl,
@@ -921,8 +923,12 @@ function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBrandi
         <div style={{ maxWidth: "280px" }}>
           <p style={{ fontWeight: "bold", fontSize: "11px" }}>CLIENTE</p>
           <p>Nombre: {sale.customer_name}</p>
+          {sale.customer_rtn && <p>RTN: {sale.customer_rtn}</p>}
+          {sale.customer_address && <p>Dirección: {sale.customer_address}</p>}
+          {sale.customer_email && <p>Email: {sale.customer_email}</p>}
           {sale.customer_phone && <p>Tel: {sale.customer_phone}</p>}
           <p style={{ marginTop: "8px" }}>Fecha Emisión: {sale.invoice_date}</p>
+          {sale.valid_until && <p>Válida hasta: {sale.valid_until}</p>}
           <p>No. Documento: {sale.invoice_number}</p>
         </div>
         <div style={{ textAlign: "right", maxWidth: "320px" }}>
@@ -956,6 +962,14 @@ function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBrandi
       <div style={{ marginTop: "24px", marginLeft: "auto", width: "280px", borderTop: "2px solid #000", paddingTop: "8px" }}>
         <p style={{ display: "flex", justifyContent: "space-between", fontSize: "16px", fontWeight: "bold" }}><span>Total:</span><span>{currency(sale.total)}</span></p>
       </div>
+      {(sale.notes || sale.conditions) && <div style={{ marginTop: "24px" }}>
+        {sale.notes && <p><strong>Notas / Observaciones:</strong> {sale.notes}</p>}
+        {sale.conditions && <p style={{ marginTop: "8px" }}><strong>Condiciones:</strong> {sale.conditions}</p>}
+      </div>}
+      <div style={{ marginTop: "16px", fontSize: "11px" }}>
+        <p>Método de pago: {paymentMethodLabels[sale.payment_method] || sale.payment_method}</p>
+        <p>Estado de pago: {sale.payment_status === "paid" ? "Pagado" : "Pendiente"}</p>
+      </div>
       <div style={{ marginTop: "auto", borderTop: "1px solid #ccc", paddingTop: "8px", fontSize: "10px", color: "#555", textAlign: "center" }}>
         <p>Este comprobante es de uso interno y no constituye una factura fiscal.</p>
       </div>
@@ -969,21 +983,35 @@ export function SalesPage() {
   const [recipes, setRecipes] = useState<Recipe[]>([]);
   const [products, setProducts] = useState<any[]>([]);
   const [sales, setSales] = useState<any[]>([]);
+  const [customers, setCustomers] = useState<any[]>([]);
   const [reservation, setReservation] = useState<any>(null);
   const [selectedSale, setSelectedSale] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
   const [customer, setCustomer] = useState("Consumidor Final");
+  const [customerRtn, setCustomerRtn] = useState("");
+  const [customerAddress, setCustomerAddress] = useState("");
+  const [customerEmail, setCustomerEmail] = useState("");
   const [phone, setPhone] = useState("");
+  const [validUntil, setValidUntil] = useState(() => {
+    const date = new Date();
+    date.setDate(date.getDate() + 30);
+    return date.toISOString().slice(0, 10);
+  });
+  const [notes, setNotes] = useState("");
+  const [conditions, setConditions] = useState("Precios en Lempiras. Impuestos incluidos donde aplique.");
+  const [customerSearch, setCustomerSearch] = useState("");
+  const [customerComboOpen, setCustomerComboOpen] = useState(false);
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentAccountId, setPaymentAccountId] = useState("");
   const [paymentStatus, setPaymentStatus] = useState("paid");
-  const [priceType, setPriceType] = useState<CartLine["price_type"]>("detail");
   const [cart, setCart] = useState<CartLine[]>([]);
   const [loading, setLoading] = useState(true);
   const [saving, setSaving] = useState(false);
-  const [newInvoiceOpen, setNewInvoiceOpen] = useState(false);
-  const [selectedProductIds, setSelectedProductIds] = useState<Record<string, boolean>>({});
-  const [selectedProductQuantities, setSelectedProductQuantities] = useState<Record<string, string>>({});
+  const [isCreatingInvoice, setIsCreatingInvoice] = useState(false);
+  const [lineDialogOpen, setLineDialogOpen] = useState(false);
+  const [lineProductId, setLineProductId] = useState("");
+  const [lineQuantity, setLineQuantity] = useState("1");
+  const [linePriceType, setLinePriceType] = useState<CartLine["price_type"]>("detail");
   const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
   const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
@@ -995,7 +1023,7 @@ export function SalesPage() {
 
   const load = async (reservationForInvoice = reservationId) => {
     setLoading(true);
-    const [recipeResult, salesResult, productResult, inventory, reservationResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult, customerResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
@@ -1003,8 +1031,9 @@ export function SalesPage() {
       reservationForInvoice
         ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      supabase.from("clientes").select("id,nombre,rtn,email,direccion").order("nombre"),
     ]);
-    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || customerResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
     else {
       const recipeRows = recipeResult.data || [];
@@ -1017,6 +1046,7 @@ export function SalesPage() {
       setRecipes(recipeRows);
       setProducts(productRows);
       setSales(salesResult.data || []);
+      setCustomers(customerResult.data || []);
       if (reservationForInvoice) {
         const reserved = reservationResult.data;
         const product = productRows.find((item: any) => item.id === reserved?.web_product_id);
@@ -1027,8 +1057,11 @@ export function SalesPage() {
           setReservation(reserved);
           setCustomer(reserved.customer_name);
           setPhone(reserved.customer_phone || "");
+          setCustomerRtn(reserved.customer_rtn || "");
+          setCustomerAddress(reserved.customer_address || "");
+          setCustomerEmail(reserved.customer_email || "");
           setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail" }]);
-          setNewInvoiceOpen(true);
+          setIsCreatingInvoice(true);
         }
       }
     }
@@ -1059,50 +1092,93 @@ export function SalesPage() {
   };
   const total = cart.reduce((sum, line) => sum + line.quantity * priceFor(line), 0);
 
-  const openNewInvoice = () => {
-    if (!reservation) {
-      setCustomer("Consumidor Final");
-      setPhone("");
-      setCart([]);
+  const customerOptions = useMemo(() => {
+    const options = [
+      ...customers.map((item: any) => ({
+        name: item.nombre || "",
+        rtn: item.rtn || "",
+        address: item.direccion || "",
+        email: item.email || "",
+        phone: item.telefono || "",
+      })),
+      ...sales.map((item: any) => ({
+        name: item.customer_name || "",
+        rtn: item.customer_rtn || "",
+        address: item.customer_address || "",
+        email: item.customer_email || "",
+        phone: item.customer_phone || "",
+      })),
+    ];
+    const unique = new Map<string, (typeof options)[number]>();
+    for (const option of options) {
+      if (option.name.trim()) unique.set(`${option.name.trim().toLowerCase()}|${option.phone.trim()}`, option);
     }
-    setSelectedProductIds({});
-    setSelectedProductQuantities({});
-    setNewInvoiceOpen(true);
+    const search = customerSearch.trim().toLowerCase();
+    return Array.from(unique.values())
+      .filter((item) => !search || [item.name, item.rtn, item.phone, item.email].some((value) => value.toLowerCase().includes(search)))
+      .slice(0, 20);
+  }, [customers, sales, customerSearch]);
+
+  const resetInvoiceForm = () => {
+    setCustomer("Consumidor Final");
+    setCustomerRtn("");
+    setCustomerAddress("");
+    setCustomerEmail("");
+    setPhone("");
+    setValidUntil(() => {
+      const date = new Date();
+      date.setDate(date.getDate() + 30);
+      return date.toISOString().slice(0, 10);
+    });
+    setNotes("");
+    setConditions("Precios en Lempiras. Impuestos incluidos donde aplique.");
+    setCustomerSearch("");
+    setPaymentMethod("cash");
+    setPaymentStatus("paid");
+    setPaymentAccountId("");
+    setCart([]);
+    setReservation(null);
   };
 
-  const addSelectedLines = () => {
-    const ids = Object.entries(selectedProductIds).filter(([, selected]) => selected).map(([id]) => id);
+  const openNewInvoice = () => {
+    resetInvoiceForm();
+    setIsCreatingInvoice(true);
+  };
+
+  const closeInvoiceForm = () => {
+    setIsCreatingInvoice(false);
+    resetInvoiceForm();
+    if (reservationId) {
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.delete("reservation_id");
+      window.history.replaceState(null, "", currentUrl);
+    }
+  };
+
+  const addInvoiceLine = () => {
     if (reservation) return;
-    if (ids.length === 0) {
-      toast({ title: "Selecciona al menos un producto", variant: "destructive" });
+    const product = products.find((item) => item.id === lineProductId);
+    const quantity = Number(lineQuantity);
+    if (!product?.recipe_id || !Number.isInteger(quantity) || quantity <= 0) {
+      toast({ title: "Selecciona un producto y revisa la cantidad", variant: "destructive" });
       return;
     }
-
-    const nextLines: CartLine[] = [];
-    for (const id of ids) {
-      const product = products.find((item) => item.id === id);
-      const quantity = Number(selectedProductQuantities[id] || 1);
-      if (!product?.recipe_id || !Number.isInteger(quantity) || quantity <= 0) {
-        toast({ title: "Revisa las cantidades seleccionadas", variant: "destructive" });
-        return;
-      }
-      const alreadyAdded = [...cart, ...nextLines]
-        .filter((line) => line.web_product_id === product.id)
-        .reduce((sum, line) => sum + line.quantity, 0);
-      if (quantity + alreadyAdded > product.available) {
-        toast({ title: "Existencias insuficientes", description: `${product.name}: disponibles ${product.available}.`, variant: "destructive" });
-        return;
-      }
-      const line: CartLine = { recipe_id: product.recipe_id, web_product_id: product.id, quantity, price_type: priceType };
-      if (!priceFor(line)) {
-        toast({ title: `Este producto no tiene un precio configurado: ${product.name}`, variant: "destructive" });
-        return;
-      }
-      nextLines.push(line);
+    const alreadyAdded = cart
+      .filter((line) => line.web_product_id === product.id)
+      .reduce((sum, line) => sum + line.quantity, 0);
+    if (quantity + alreadyAdded > product.available) {
+      toast({ title: "Existencias insuficientes", description: `${product.name}: disponibles ${product.available}.`, variant: "destructive" });
+      return;
     }
-    setCart((current) => [...current, ...nextLines]);
-    setSelectedProductIds({});
-    setSelectedProductQuantities({});
+    const line: CartLine = { recipe_id: product.recipe_id, web_product_id: product.id, quantity, price_type: linePriceType };
+    if (!priceFor(line)) {
+      toast({ title: `Este producto no tiene un precio configurado: ${product.name}`, variant: "destructive" });
+      return;
+    }
+    setCart((current) => [...current, line]);
+    setLineProductId("");
+    setLineQuantity("1");
+    setLineDialogOpen(false);
   };
 
   const save = async (issue: boolean) => {
@@ -1115,6 +1191,15 @@ export function SalesPage() {
       return;
     }
     setSaving(true);
+    const invoiceDetails = {
+      customer_rtn: customerRtn.trim() || null,
+      customer_address: customerAddress.trim() || null,
+      customer_email: customerEmail.trim() || null,
+      valid_until: validUntil || null,
+      notes: notes.trim() || null,
+      conditions: conditions.trim() || null,
+      financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null,
+    };
     if (reservation) {
       const { data: saleId, error } = await supabase.rpc("complete_manual_reservation", {
         p_reservation_id: reservation.id,
@@ -1124,33 +1209,37 @@ export function SalesPage() {
         p_payment_status: paymentStatus,
         p_price_type: cart[0].price_type,
       });
-      setSaving(false);
       if (error) {
+        setSaving(false);
         toast({ title: "No se pudo emitir la factura de la reservación", description: error.message, variant: "destructive" });
         return;
       }
-      if (saleId) {
-        const { error: accountError } = await supabase.from("sales")
-          .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
-          .eq("id", saleId);
-        if (accountError) {
-          setSaving(false);
-          toast({ title: "Factura emitida, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígelo desde el libro diario.`, variant: "destructive" });
-          setCart([]);
-          setReservation(null);
-          setNewInvoiceOpen(false);
-          setConfirmReservationSaleOpen(false);
-          const currentUrl = new URL(window.location.href);
-          currentUrl.searchParams.delete("reservation_id");
-          window.history.replaceState(null, "", currentUrl);
-          await load(null);
-          return;
-        }
+      if (!saleId) {
+        setSaving(false);
+        toast({ title: "No se pudo emitir la factura", description: "La operación no devolvió el comprobante creado.", variant: "destructive" });
+        return;
       }
+      const { error: detailsError } = await supabase.from("sales")
+        .update(invoiceDetails)
+        .eq("id", saleId);
+      if (detailsError) {
+        setSaving(false);
+        toast({ title: "Factura emitida, pero no se guardaron todos sus datos", description: `${detailsError.message} Corrígelo desde el comprobante.`, variant: "destructive" });
+        setCart([]);
+        setReservation(null);
+        setIsCreatingInvoice(false);
+        setConfirmReservationSaleOpen(false);
+        const currentUrl = new URL(window.location.href);
+        currentUrl.searchParams.delete("reservation_id");
+        window.history.replaceState(null, "", currentUrl);
+        await load(null);
+        return;
+      }
+      setSaving(false);
       toast({ title: "Factura emitida y reservación completada" });
       setCart([]);
       setReservation(null);
-      setNewInvoiceOpen(false);
+      setIsCreatingInvoice(false);
       setConfirmReservationSaleOpen(false);
       const currentUrl = new URL(window.location.href);
       currentUrl.searchParams.delete("reservation_id");
@@ -1159,7 +1248,7 @@ export function SalesPage() {
       return;
     }
     const { data: saleId, error } = await supabase.rpc("save_web_products_sales_order", {
-      p_customer_name: customer.trim() || "Cliente general",
+      p_customer_name: customer.trim() || "Consumidor Final",
       p_customer_phone: phone.trim() || null,
       p_payment_method: paymentMethod,
       p_payment_status: paymentStatus,
@@ -1170,22 +1259,22 @@ export function SalesPage() {
       toast({ title: "No se pudo guardar la factura", description: error.message, variant: "destructive" });
       return;
     }
+    if (!saleId) {
+      setSaving(false);
+      toast({ title: "No se pudo guardar la factura", description: "La operación no devolvió el comprobante creado.", variant: "destructive" });
+      return;
+    }
     if (saleId) {
       const { error: accountError } = await supabase.from("sales")
-        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
+        .update(invoiceDetails)
         .eq("id", saleId);
       if (accountError) {
         setSaving(false);
         toast({
-          title: "Borrador guardado, pero no se asignó la cuenta bancaria",
-          description: `${accountError.message} Emítelo y asígnale una cuenta desde el libro diario.`,
+          title: "Borrador guardado, pero no se guardaron todos sus datos",
+          description: `${accountError.message} Actualízalo antes de emitir.`,
           variant: "destructive",
         });
-        setCart([]);
-        setCustomer("Consumidor Final");
-        setPhone("");
-        setPaymentAccountId("");
-        setNewInvoiceOpen(false);
         await load();
         return;
       }
@@ -1201,8 +1290,8 @@ export function SalesPage() {
     }
     setSaving(false);
     toast({ title: issue ? "Comprobante emitido" : "Borrador guardado" });
-    setCart([]); setCustomer("Consumidor Final"); setPhone(""); setPaymentAccountId("");
-    setNewInvoiceOpen(false);
+    resetInvoiceForm();
+    setIsCreatingInvoice(false);
     await load();
   };
 
@@ -1214,112 +1303,189 @@ export function SalesPage() {
 
   return (
     <div className="space-y-6 p-4 md:p-6">
-      <PageTitle title="Facturación" description="Selecciona recetas, guarda borradores y emite comprobantes internos descontando stock al emitir.">
+      <PageTitle title="Facturación" description={isCreatingInvoice ? "Crear comprobantes de productos y servicios" : "Comprobantes y borradores de venta."}>
         <div className="flex flex-wrap gap-2">
-          <Button variant="outline" asChild><Link href="/cotizar"><FilePlus2 className="mr-2 h-4 w-4" />Crear cotización</Link></Button>
-          <Button onClick={openNewInvoice}>Nueva factura</Button>
+          {!isCreatingInvoice && <Button variant="outline" asChild><Link href="/cotizar"><FilePlus2 className="mr-2 h-4 w-4" />Crear cotización</Link></Button>}
+          <Button onClick={() => isCreatingInvoice ? closeInvoiceForm() : openNewInvoice()}>
+            {isCreatingInvoice ? "Volver a comprobantes" : "Nueva factura"}
+          </Button>
         </div>
       </PageTitle>
-      <Dialog open={newInvoiceOpen} onOpenChange={setNewInvoiceOpen}>
-        <DialogContent className="max-h-[92vh] w-[96vw] overflow-y-auto sm:max-w-5xl">
-          <DialogHeader><DialogTitle>Nueva factura</DialogTitle></DialogHeader>
-          <div className="space-y-5">
-            {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
-            <section className="space-y-3">
-              <h3 className="font-semibold">Datos del cliente</h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">Nombre / Razón social
-                  <Input value={customer} onChange={(event) => setCustomer(event.target.value)} placeholder="Consumidor Final" />
-                </label>
-                <label className="space-y-1.5 text-sm">Celular
-                  <Input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Número de celular" />
-                </label>
-              </div>
-            </section>
-
-            <section className="space-y-3 border-t pt-4">
-              <div className="flex flex-wrap items-end justify-between gap-3">
-                <div>
-                  <h3 className="font-semibold">Productos</h3>
-                  {reservation && <p className="text-sm text-muted-foreground">Producto apartado: {reservation.product_name} × {reservation.quantity}</p>}
-                </div>
-                {!reservation && <label className="w-full max-w-xs space-y-1.5 text-sm">Tipo de precio
-                  <Select value={priceType} onValueChange={(value) => setPriceType(value as CartLine["price_type"])}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent>
-                  </Select>
-                </label>}
-              </div>
-
-              {!reservation && <div className="grid gap-2 sm:grid-cols-2">
-                {products.filter((product) => product.active && product.recipe_id).map((product) => (
-                  <label key={product.id} className={`flex items-center gap-3 rounded-lg border p-3 ${selectedProductIds[product.id] ? "border-primary bg-primary/5" : ""}`}>
-                    <input
-                      type="checkbox"
-                      checked={Boolean(selectedProductIds[product.id])}
-                      onChange={(event) => setSelectedProductIds((current) => ({ ...current, [product.id]: event.target.checked }))}
-                      disabled={product.available <= 0}
-                      className="h-4 w-4"
-                    />
-                    {product.image_path ? <img src={webProductImageUrl(product.image_path)} alt="" className="h-12 w-12 rounded object-cover" /> : <span className="flex h-12 w-12 items-center justify-center rounded bg-muted text-[10px]">Sin imagen</span>}
-                    <span className="min-w-0 flex-1"><strong className="block truncate">{product.name}</strong><span className="text-xs text-muted-foreground">{product.available} disponibles</span></span>
-                    {selectedProductIds[product.id] && <Input
-                      type="number"
-                      min="1"
-                      step="1"
-                      value={selectedProductQuantities[product.id] || "1"}
-                      onChange={(event) => setSelectedProductQuantities((current) => ({ ...current, [product.id]: event.target.value }))}
-                      className="w-20"
-                      aria-label={`Cantidad de ${product.name}`}
-                      disabled={product.available <= 0}
-                    />}
+      {isCreatingInvoice && (
+        <>
+          {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
+          <div className="grid items-start gap-6 lg:grid-cols-[minmax(0,1fr)_350px]">
+            <div className="space-y-6">
+              <Card>
+                <CardHeader><CardTitle>Datos del Cliente</CardTitle></CardHeader>
+                <CardContent className="grid gap-4 sm:grid-cols-2">
+                  <label className="space-y-1.5 text-sm sm:col-span-2">Nombre / Razón Social *
+                    <Popover open={customerComboOpen} onOpenChange={setCustomerComboOpen}>
+                      <PopoverTrigger asChild>
+                        <div className="relative">
+                          <Input value={customer} onChange={(event) => { setCustomer(event.target.value); setCustomerSearch(event.target.value); setCustomerComboOpen(true); }} onFocus={() => setCustomerComboOpen(true)} placeholder="Buscar o escribir cliente…" className="pr-9" />
+                          <ChevronsUpDown className="absolute right-3 top-3 h-4 w-4 text-muted-foreground" />
+                        </div>
+                      </PopoverTrigger>
+                      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
+                        <Command shouldFilter={false}>
+                          <CommandInput value={customerSearch} onValueChange={setCustomerSearch} placeholder="Buscar cliente…" />
+                          <CommandList>
+                            <CommandEmpty>No hay clientes con ese nombre. Puedes escribirlo manualmente.</CommandEmpty>
+                            <CommandGroup>
+                              {customerOptions.map((option, index) => (
+                                <CommandItem key={`${option.name}-${option.phone}-${index}`} value={`${option.name}-${option.phone}`} onSelect={() => {
+                                  setCustomer(option.name);
+                                  setCustomerRtn(option.rtn);
+                                  setCustomerAddress(option.address);
+                                  setCustomerEmail(option.email);
+                                  setPhone(option.phone);
+                                  setCustomerSearch(option.name);
+                                  setCustomerComboOpen(false);
+                                }}>
+                                  <Check className={`mr-2 h-4 w-4 ${customer === option.name ? "opacity-100" : "opacity-0"}`} />
+                                  <span className="min-w-0 flex-1 truncate">{option.name}</span>
+                                  {option.phone && <span className="ml-2 text-xs text-muted-foreground">{option.phone}</span>}
+                                </CommandItem>
+                              ))}
+                            </CommandGroup>
+                          </CommandList>
+                        </Command>
+                      </PopoverContent>
+                    </Popover>
                   </label>
-                ))}
-              </div>}
-              {!reservation && <Button type="button" variant="secondary" onClick={addSelectedLines}>Agregar productos seleccionados</Button>}
+                  <label className="space-y-1.5 text-sm">RTN
+                    <Input value={customerRtn} onChange={(event) => setCustomerRtn(event.target.value)} placeholder="RTN" />
+                  </label>
+                  <label className="space-y-1.5 text-sm">Dirección
+                    <Input value={customerAddress} onChange={(event) => setCustomerAddress(event.target.value)} placeholder="Dirección del cliente" />
+                  </label>
+                  <label className="space-y-1.5 text-sm">Email
+                    <Input type="email" value={customerEmail} onChange={(event) => setCustomerEmail(event.target.value)} placeholder="correo@ejemplo.com" />
+                  </label>
+                  <label className="space-y-1.5 text-sm">Teléfono
+                    <Input value={phone} onChange={(event) => setPhone(event.target.value)} placeholder="Número de teléfono" />
+                  </label>
+                </CardContent>
+              </Card>
 
-              <div className="space-y-2 rounded-lg border p-3">
-                <p className="text-sm font-semibold">Detalle de factura</p>
-                {cart.length === 0 ? <p className="py-2 text-sm text-muted-foreground">Selecciona productos y agrégalos a la factura.</p> : cart.map((line, index) => {
-                  const product = products.find((item) => item.id === line.web_product_id);
-                  return <div key={`${line.web_product_id}-${index}`} className="flex items-center justify-between gap-3 border-b pb-2 text-sm last:border-0 last:pb-0">
-                    <span>{product?.name} · {line.quantity} × {line.price_type}</span>
-                    <span className="flex items-center gap-3"><strong>{currency(line.quantity * priceFor(line))}</strong>{!reservation && <Button size="sm" variant="ghost" onClick={() => setCart(cart.filter((_, i) => i !== index))}>Quitar</Button>}</span>
-                  </div>;
-                })}
-              </div>
-            </section>
+              <Card>
+                <CardHeader><CardTitle>Vigencia</CardTitle></CardHeader>
+                <CardContent className="flex flex-wrap items-end gap-3">
+                  <label className="min-w-48 flex-1 space-y-1.5 text-sm">Válida hasta
+                    <Input type="date" value={validUntil} onChange={(event) => setValidUntil(event.target.value)} />
+                  </label>
+                  {[15, 30, 60].map((days) => <Button key={days} type="button" variant="outline" onClick={() => {
+                    const date = new Date();
+                    date.setDate(date.getDate() + days);
+                    setValidUntil(date.toISOString().slice(0, 10));
+                  }}>{days}d</Button>)}
+                </CardContent>
+              </Card>
 
-            <section className="space-y-3 border-t pt-4">
-              <h3 className="font-semibold">Pago</h3>
-              <div className="grid gap-3 sm:grid-cols-2">
-                <label className="space-y-1.5 text-sm">Método de pago
+              <Card>
+                <CardHeader className="flex flex-row items-center justify-between space-y-0">
+                  <div><CardTitle>Ítems / Servicios</CardTitle>{reservation && <p className="mt-1 text-sm text-muted-foreground">Producto apartado: {reservation.product_name} × {reservation.quantity}</p>}</div>
+                  {!reservation && <Button type="button" onClick={() => setLineDialogOpen(true)}><Search className="mr-2 h-4 w-4" />Agregar</Button>}
+                </CardHeader>
+                <CardContent>
+                  {cart.length === 0 ? <div className="rounded-md border border-dashed py-8 text-center text-sm text-muted-foreground">Sin ítems. Haga clic en "Agregar".</div> : (
+                    <div className="space-y-3">
+                      <div className="hidden grid-cols-[minmax(0,1fr)_90px_120px_120px_40px] gap-3 border-b pb-2 text-xs font-medium text-muted-foreground sm:grid">
+                        <span>Descripción</span><span className="text-right">Cantidad</span><span className="text-right">P. Unitario</span><span className="text-right">Total</span><span />
+                      </div>
+                      {cart.map((line, index) => {
+                        const product = products.find((item) => item.id === line.web_product_id);
+                        const unitPrice = priceFor(line);
+                        return <div key={`${line.web_product_id}-${index}`} className="grid gap-2 border-b pb-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_90px_120px_120px_40px] sm:items-center sm:gap-3 sm:pb-2">
+                          <span className="min-w-0 truncate font-medium">{product?.name || "Producto"}</span>
+                          <span className="text-sm sm:text-right">{line.quantity}</span>
+                          <span className="text-sm sm:text-right">{currency(unitPrice)}</span>
+                          <span className="font-medium sm:text-right">{currency(line.quantity * unitPrice)}</span>
+                          {!reservation && <Button type="button" size="icon" variant="ghost" aria-label="Quitar ítem" onClick={() => setCart((current) => current.filter((_, lineIndex) => lineIndex !== index))}><Trash2 className="h-4 w-4" /></Button>}
+                        </div>;
+                      })}
+                    </div>
+                  )}
+                </CardContent>
+              </Card>
+
+              <Card>
+                <CardHeader><CardTitle>Notas y Condiciones</CardTitle></CardHeader>
+                <CardContent className="grid gap-4 sm:grid-cols-2">
+                  <label className="space-y-1.5 text-sm">Notas / Observaciones
+                    <Textarea value={notes} onChange={(event) => setNotes(event.target.value)} placeholder="Notas para el cliente" />
+                  </label>
+                  <label className="space-y-1.5 text-sm">Condiciones
+                    <Textarea value={conditions} onChange={(event) => setConditions(event.target.value)} />
+                  </label>
+                </CardContent>
+              </Card>
+            </div>
+
+            <Card className="lg:sticky lg:top-4">
+              <CardHeader><CardTitle>Resumen</CardTitle></CardHeader>
+              <CardContent className="space-y-4">
+                <div className="space-y-2 border-b pb-4 text-sm">
+                  <div className="flex justify-between"><span>Subtotal</span><span>{currency(total)}</span></div>
+                  <div className="flex justify-between text-lg font-bold"><span>TOTAL</span><span>{currency(total)}</span></div>
+                  <p className="text-right text-xs text-muted-foreground">{cart.reduce((sum, line) => sum + line.quantity, 0)} ítems</p>
+                </div>
+                <label className="block space-y-1.5 text-sm">Método de pago
                   <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent>
                   </Select>
                 </label>
-                <label className="space-y-1.5 text-sm">Estado de pago
+                <label className="block space-y-1.5 text-sm">Estado de pago
                   <Select value={paymentStatus} onValueChange={setPaymentStatus}>
                     <SelectTrigger><SelectValue /></SelectTrigger>
                     <SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent>
                   </Select>
                 </label>
                 {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
-              </div>
-            </section>
-
-            <div className="flex flex-wrap items-center justify-between gap-3 border-t pt-4">
-              <div><p className="text-sm text-muted-foreground">Total de la factura</p><p className="text-2xl font-bold">{currency(total)}</p></div>
-              <div className="flex flex-wrap justify-end gap-2">
-                <Button variant="outline" onClick={() => setNewInvoiceOpen(false)}>Cancelar</Button>
-                {!reservation && <Button variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
-                <Button disabled={saving} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>{saving ? "Procesando..." : reservation ? "Efectuar venta" : "Guardar y emitir"}</Button>
-              </div>
-            </div>
+                <div className="space-y-2 pt-2">
+                  {!reservation && <Button className="w-full" variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
+                  <Button className="w-full" disabled={saving || !cart.length} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>
+                    <ClipboardList className="mr-2 h-4 w-4" />{saving ? "Procesando..." : "Emitir factura"}
+                  </Button>
+                </div>
+              </CardContent>
+            </Card>
           </div>
-        </DialogContent>
-      </Dialog>
+
+          <Dialog open={lineDialogOpen} onOpenChange={setLineDialogOpen}>
+            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+              <DialogHeader><DialogTitle>Agregar ítem</DialogTitle></DialogHeader>
+              <div className="space-y-4">
+                <label className="block space-y-1.5 text-sm">Producto
+                  <Select value={lineProductId} onValueChange={setLineProductId}>
+                    <SelectTrigger><SelectValue placeholder="Seleccionar producto" /></SelectTrigger>
+                    <SelectContent>{products.filter((product) => product.active && product.recipe_id).map((product) => (
+                      <SelectItem key={product.id} value={product.id} disabled={product.available <= 0}>{product.name} · {product.available} disponibles</SelectItem>
+                    ))}</SelectContent>
+                  </Select>
+                </label>
+                <div className="grid gap-4 sm:grid-cols-2">
+                  <label className="space-y-1.5 text-sm">Tipo de precio
+                    <Select value={linePriceType} onValueChange={(value) => setLinePriceType(value as CartLine["price_type"])}>
+                      <SelectTrigger><SelectValue /></SelectTrigger>
+                      <SelectContent><SelectItem value="detail">Detalle</SelectItem><SelectItem value="wholesale">Por mayor</SelectItem><SelectItem value="event">Eventos</SelectItem></SelectContent>
+                    </Select>
+                  </label>
+                  <label className="space-y-1.5 text-sm">Cantidad
+                    <Input type="number" min="1" step="1" value={lineQuantity} onChange={(event) => setLineQuantity(event.target.value)} />
+                  </label>
+                </div>
+                <div className="flex justify-end gap-2">
+                  <Button type="button" variant="outline" onClick={() => setLineDialogOpen(false)}>Cancelar</Button>
+                  <Button type="button" onClick={addInvoiceLine}>Agregar ítem</Button>
+                </div>
+              </div>
+            </DialogContent>
+          </Dialog>
+        </>
+      )}
       <AlertDialog open={confirmReservationSaleOpen} onOpenChange={setConfirmReservationSaleOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
@@ -1336,7 +1502,7 @@ export function SalesPage() {
           </AlertDialogFooter>
         </AlertDialogContent>
       </AlertDialog>
-      <Card>
+      {!isCreatingInvoice && <Card>
         <CardHeader><CardTitle>Comprobantes y borradores</CardTitle></CardHeader>
         <CardContent className="space-y-3">
           {loading ? <p className="text-sm text-muted-foreground">Cargando facturas...</p> : sales.length === 0 ? <p className="py-6 text-center text-sm text-muted-foreground">No hay comprobantes.</p> : sales.map((sale) => (
@@ -1348,13 +1514,12 @@ export function SalesPage() {
             <div className="flex items-center gap-2">
               <span className="font-semibold">{currency(sale.total)}</span>
               {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => { setSelectedSale(sale); setSaleDetailOpen(true); }}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
-              {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => { setSelectedSale(sale); setSaleDetailOpen(true); }}><Printer className="mr-2 h-4 w-4" />Imprimir factura</Button>}
               {sale.status === "draft" && <Button size="sm" onClick={() => issueDraft(sale.id)}>Emitir</Button>}
             </div>
             </div>
           ))}
         </CardContent>
-      </Card>
+      </Card>}
       <Dialog open={saleDetailOpen} onOpenChange={setSaleDetailOpen}>
         <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
           <DialogHeader><DialogTitle>Detalle del comprobante {selectedSale?.invoice_number}</DialogTitle></DialogHeader>
