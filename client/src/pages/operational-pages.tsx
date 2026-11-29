@@ -4,6 +4,7 @@ import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
 import { Card, CardContent, CardHeader, CardTitle } from "@/components/ui/card";
 import { Input } from "@/components/ui/input";
+import { Checkbox } from "@/components/ui/checkbox";
 import { Textarea } from "@/components/ui/textarea";
 import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle } from "@/components/ui/dialog";
@@ -910,6 +911,15 @@ export function ProductionPage() {
 }
 
 type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event"; tipo_gravamen: TipoGravamen };
+type ReturnLine = {
+  sale_item_id: string;
+  recipe_name: string;
+  sold_quantity: number;
+  returned_quantity: number;
+  quantity: string;
+  restocked: boolean;
+  unit_price: number;
+};
 
 function InternalReceipt({ sale, branding }: { sale: any; branding?: PrintBranding | null }) {
   const businessName = getBusinessName(null, branding);
@@ -993,6 +1003,12 @@ export function SalesPage() {
   const [selectedSale, setSelectedSale] = useState<any>(null);
   const [selectedFiscalInvoice, setSelectedFiscalInvoice] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
+  const [salesReturns, setSalesReturns] = useState<any[]>([]);
+  const [returnSale, setReturnSale] = useState<any>(null);
+  const [returnLines, setReturnLines] = useState<ReturnLine[]>([]);
+  const [returnReason, setReturnReason] = useState("");
+  const [returnDialogOpen, setReturnDialogOpen] = useState(false);
+  const [savingReturn, setSavingReturn] = useState(false);
   const [customer, setCustomer] = useState("Consumidor Final");
   const [customerRtn, setCustomerRtn] = useState("");
   const [customerAddress, setCustomerAddress] = useState("");
@@ -1028,7 +1044,7 @@ export function SalesPage() {
 
   const load = async (reservationForInvoice = reservationId) => {
     setLoading(true);
-    const [recipeResult, salesResult, productResult, inventory, reservationResult, fiscalConfigResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult, fiscalConfigResult, returnsResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
@@ -1037,8 +1053,11 @@ export function SalesPage() {
         ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
       supabase.from("datos_facturacion").select("*").order("updated_at", { ascending: false }).limit(1).maybeSingle(),
+      supabase.from("sales_returns")
+        .select("id,sale_id,return_date,reason,amount,payment_method,financial_account_id,sales_return_items(sale_item_id,quantity,restocked)")
+        .order("created_at", { ascending: false }),
     ]);
-    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || fiscalConfigResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || fiscalConfigResult.error || returnsResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
     else {
       const recipeRows = recipeResult.data || [];
@@ -1051,6 +1070,7 @@ export function SalesPage() {
       setRecipes(recipeRows);
       setProducts(productRows);
       setSales(salesResult.data || []);
+      setSalesReturns(returnsResult.data || []);
       setFiscalConfig(fiscalConfigResult.data);
       if (reservationForInvoice) {
         const reserved = reservationResult.data;
@@ -1104,7 +1124,7 @@ export function SalesPage() {
     descuento: 0,
     tipoGravamen: line.tipo_gravamen,
   }));
-  const fiscalTotals = calcularTotales(fiscalLines, fiscalRates);
+  const fiscalTotals = calcularTotales(fiscalLines, fiscalRates, true);
   const total = fiscalTotals.total;
   const provisionalNumber = fiscalConfig
     ? `${fiscalConfig.prefijo_establecimiento}-${fiscalConfig.prefijo_punto_emision}-${fiscalConfig.prefijo_tipo_doc}-${String(fiscalConfig.correlativo_actual).padStart(8, "0")}`
@@ -1352,6 +1372,100 @@ export function SalesPage() {
     else { toast({ title: `Factura SAR ${data?.factura?.numero_factura || ""} emitida` }); await load(); }
   };
 
+  const openReturnDialog = async (sale: any) => {
+    const refundPrices = new Map<string, number>();
+    for (const item of sale.sale_items || []) refundPrices.set(item.id, Number(item.unit_price));
+    if (sale.fiscal_invoice_id) {
+      const { data, error } = await supabase.from("facturas")
+        .select("fiscal_snapshot,detalle_facturas(linea,cantidad,total_linea)")
+        .eq("id", sale.fiscal_invoice_id)
+        .maybeSingle();
+      if (error) {
+        toast({ title: "No se pudo preparar la devolución", description: error.message, variant: "destructive" });
+        return;
+      }
+      if (data && data.fiscal_snapshot?.precios_incluyen_isv !== true) {
+        const saleItems = [...(sale.sale_items || [])].sort((a: any, b: any) =>
+          a.created_at.localeCompare(b.created_at) || a.id.localeCompare(b.id)
+        );
+        const invoiceLines = [...(data.detalle_facturas || [])].sort((a: any, b: any) => a.linea - b.linea);
+        saleItems.forEach((item: any, index: number) => {
+          const fiscalLine = invoiceLines[index];
+          if (fiscalLine && Number(fiscalLine.cantidad) > 0) {
+            refundPrices.set(item.id, Number(fiscalLine.total_linea) / Number(fiscalLine.cantidad));
+          }
+        });
+      }
+    }
+    const alreadyReturned = new Map<string, number>();
+    for (const saleReturn of salesReturns.filter((item) => item.sale_id === sale.id)) {
+      for (const item of saleReturn.sales_return_items || []) {
+        alreadyReturned.set(item.sale_item_id, (alreadyReturned.get(item.sale_item_id) || 0) + Number(item.quantity || 0));
+      }
+    }
+    setReturnSale(sale);
+    setReturnReason("");
+    setReturnLines((sale.sale_items || []).map((item: any) => ({
+      sale_item_id: item.id,
+      recipe_name: item.recipe_name,
+      sold_quantity: Number(item.quantity),
+      returned_quantity: alreadyReturned.get(item.id) || 0,
+      quantity: "0",
+      restocked: true,
+      unit_price: refundPrices.get(item.id) ?? Number(item.unit_price),
+    })));
+    setReturnDialogOpen(true);
+  };
+
+  const submitReturn = async () => {
+    if (!returnSale) return;
+    const items = returnLines
+      .filter((line) => Number(line.quantity) > 0)
+      .map((line) => ({
+        sale_item_id: line.sale_item_id,
+        quantity: Number(line.quantity),
+        restocked: line.restocked,
+      }));
+    if (items.length === 0) {
+      toast({ title: "Selecciona la cantidad de al menos un producto", variant: "destructive" });
+      return;
+    }
+    if (!returnReason.trim()) {
+      toast({ title: "Ingresa el motivo de la devolución", variant: "destructive" });
+      return;
+    }
+    const exceedsAvailable = returnLines.some((line) =>
+      Number(line.quantity) < 0 ||
+      Number(line.quantity) > line.sold_quantity - line.returned_quantity ||
+      !Number.isInteger(Number(line.quantity))
+    );
+    if (exceedsAvailable) {
+      toast({ title: "Revisa las cantidades; no pueden superar las unidades disponibles para devolución.", variant: "destructive" });
+      return;
+    }
+
+    setSavingReturn(true);
+    const { data, error } = await supabase.rpc("return_sales_invoice_internal", {
+      p_sale_id: returnSale.id,
+      p_items: items,
+      p_reason: returnReason.trim(),
+    });
+    setSavingReturn(false);
+    if (error) {
+      toast({ title: "No se pudo registrar la devolución", description: error.message, variant: "destructive" });
+      return;
+    }
+    toast({
+      title: "Devolución interna registrada",
+      description: `Reembolso de ${currency(data?.amount)}. La factura SAR original permanece sin cambios.`,
+    });
+    setReturnDialogOpen(false);
+    setReturnSale(null);
+    setReturnLines([]);
+    setReturnReason("");
+    await load();
+  };
+
   const openSaleDetail = async (sale: any) => {
     setSelectedSale(sale);
     setSelectedFiscalInvoice(null);
@@ -1422,9 +1536,9 @@ export function SalesPage() {
                           <ChevronsUpDown className="ml-2 h-4 w-4 shrink-0 opacity-50" />
                         </Button>
                       </PopoverTrigger>
-                      <PopoverContent className="w-[--radix-popover-trigger-width] p-0" align="start">
-                        <Command shouldFilter={false}>
-                          <CommandInput value={customerSearch} onValueChange={setCustomerSearch} placeholder="Buscar cliente…" />
+                      <PopoverContent className="w-[min(42rem,calc(100vw-2rem))] max-w-[calc(100vw-2rem)] p-0" align="start" sideOffset={4}>
+                        <Command shouldFilter={false} className="w-full">
+                          <CommandInput className="w-full" value={customerSearch} onValueChange={setCustomerSearch} placeholder="Buscar cliente…" />
                           <CommandList>
                             {!customerSearch && customerOptions.length === 0 && <CommandEmpty>No hay clientes anteriores.</CommandEmpty>}
                             <CommandGroup>
@@ -1487,13 +1601,13 @@ export function SalesPage() {
                 <CardContent>
                   {cart.length === 0 ? <div className="rounded-md border border-dashed py-8 text-center text-sm text-muted-foreground">Sin ítems. Haga clic en "Agregar".</div> : (
                     <div className="space-y-3">
-                      <div className="hidden grid-cols-[minmax(0,1fr)_90px_120px_120px_40px] gap-3 border-b pb-2 text-xs font-medium text-muted-foreground sm:grid">
-                        <span>Descripción</span><span className="text-right">Cantidad</span><span className="text-right">P. Unitario</span><span className="text-right">Total</span><span />
+                      <div className="hidden grid-cols-[minmax(0,1fr)_90px_140px_130px_40px] gap-3 border-b pb-2 text-xs font-medium text-muted-foreground sm:grid">
+                        <span>Descripción</span><span className="text-right">Cantidad</span><span className="text-right">P. Unitario (ISV incl.)</span><span className="text-right">Total</span><span />
                       </div>
                       {cart.map((line, index) => {
                         const product = products.find((item) => item.id === line.web_product_id);
                         const unitPrice = priceFor(line);
-                        return <div key={`${line.web_product_id}-${index}`} className="grid gap-2 border-b pb-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_90px_120px_120px_40px] sm:items-center sm:gap-3 sm:pb-2">
+                        return <div key={`${line.web_product_id}-${index}`} className="grid gap-2 border-b pb-3 last:border-0 sm:grid-cols-[minmax(0,1fr)_90px_140px_130px_40px] sm:items-center sm:gap-3 sm:pb-2">
                           <span className="min-w-0 truncate font-medium">{product?.name || "Producto"}<small className="block text-muted-foreground">{getLabelGravamen(line.tipo_gravamen, fiscalRates)}</small></span>
                           <span className="text-sm sm:text-right">{line.quantity}</span>
                           <span className="text-sm sm:text-right">{currency(unitPrice)}</span>
@@ -1538,7 +1652,8 @@ export function SalesPage() {
               <CardHeader><CardTitle>Resumen</CardTitle></CardHeader>
               <CardContent className="space-y-4">
                 <div className="space-y-2 border-b pb-4 text-sm">
-                  <div className="flex justify-between"><span>Subtotal</span><span>{currency(fiscalTotals.subtotal)}</span></div>
+                  <p className="text-xs text-muted-foreground">Los precios de venta ya incluyen el ISV aplicable.</p>
+                  <div className="flex justify-between"><span>Subtotal antes de ISV</span><span>{currency(fiscalTotals.subtotal)}</span></div>
                   {fiscalTotals.exentos > 0 && <div className="flex justify-between"><span>Valores exentos</span><span>{currency(fiscalTotals.exentos)}</span></div>}
                   {fiscalTotals.exonerados > 0 && <div className="flex justify-between"><span>Valores exonerados</span><span>{currency(fiscalTotals.exonerados)}</span></div>}
                   {fiscalTotals.tasaCero > 0 && <div className="flex justify-between"><span>Valores tasa cero</span><span>{currency(fiscalTotals.tasaCero)}</span></div>}
@@ -1603,14 +1718,27 @@ export function SalesPage() {
                     <Input type="number" min="1" step="1" value={lineQuantity} onChange={(event) => setLineQuantity(event.target.value)} />
                   </label>
                 </div>
-                <label className="block space-y-1.5 text-sm">Clasificación SAR / ISV
-                  <Select value={lineTaxType} onValueChange={(value) => setLineTaxType(value as TipoGravamen)}>
-                    <SelectTrigger><SelectValue /></SelectTrigger>
-                    <SelectContent>{(["gravado_15", "gravado_18", "exento", "exonerado", "tasa_cero"] as TipoGravamen[]).map((taxType) => (
-                      <SelectItem key={taxType} value={taxType}>{getLabelGravamen(taxType, fiscalRates)}</SelectItem>
-                    ))}</SelectContent>
-                  </Select>
-                </label>
+                {(() => {
+                  const selectedProduct = products.find((product) => product.id === lineProductId);
+                  const selectedPrice = selectedProduct?.recipe_id
+                    ? priceFor({
+                        recipe_id: selectedProduct.recipe_id,
+                        web_product_id: selectedProduct.id,
+                        quantity: 1,
+                        price_type: linePriceType,
+                        tipo_gravamen: lineTaxType,
+                      })
+                    : 0;
+                  const quantity = Number(lineQuantity);
+                  const lineTotal = Number.isInteger(quantity) && quantity > 0 ? selectedPrice * quantity : 0;
+                  return selectedProduct ? (
+                    <div className="rounded-md border bg-muted/30 p-3 text-sm">
+                      <p className="font-medium">{selectedProduct.name}</p>
+                      <p className="mt-1 flex justify-between gap-3"><span>Precio unitario (ISV incluido)</span><span>{currency(selectedPrice)}</span></p>
+                      <p className="mt-1 flex justify-between gap-3 font-semibold"><span>Total a cobrar</span><span>{currency(lineTotal)}</span></p>
+                    </div>
+                  ) : <p className="rounded-md border border-dashed p-3 text-sm text-muted-foreground">Selecciona un producto para ver el precio de venta.</p>;
+                })()}
                 <div className="flex justify-end gap-2">
                   <Button type="button" variant="outline" onClick={() => setLineDialogOpen(false)}>Cancelar</Button>
                   <Button type="button" onClick={addInvoiceLine}>Agregar ítem</Button>
@@ -1644,10 +1772,12 @@ export function SalesPage() {
               <div>
                 <p className="font-medium">{sale.invoice_number || "Borrador"} · {sale.customer_name}</p>
                 <p className="text-xs text-muted-foreground">{(sale.sale_items || []).map((item: any) => `${item.recipe_name} × ${item.quantity}`).join(" · ") || "Sin productos"} · {sale.payment_status === "paid" ? "Pagado" : sale.payment_status === "lost" ? "Incobrable" : "Pendiente"}</p>
+                {salesReturns.some((item) => item.sale_id === sale.id) && <p className="mt-1 text-xs text-muted-foreground">Devoluciones internas: {currency(salesReturns.filter((item) => item.sale_id === sale.id).reduce((sum, item) => sum + Number(item.amount || 0), 0))}</p>}
               </div>
             <div className="flex items-center gap-2">
               <span className="font-semibold">{currency(sale.total)}</span>
               {sale.status === "issued" && <Button size="sm" variant="outline" onClick={() => void openSaleDetail(sale)}><Eye className="mr-2 h-4 w-4" />Ver detalle</Button>}
+              {sale.status === "issued" && <Button size="sm" variant="outline" disabled={sale.payment_status !== "paid"} title={sale.payment_status !== "paid" ? "Solo se pueden reembolsar facturas pagadas." : undefined} onClick={() => void openReturnDialog(sale)}>Devolver</Button>}
               {sale.status === "draft" && <Button size="sm" disabled={!fiscalConfigReady || saving} onClick={() => void issueDraft(sale.id)}>Emitir</Button>}
             </div>
             </div>
@@ -1691,11 +1821,82 @@ export function SalesPage() {
               {selectedSale.notes && <p><strong>Notas:</strong> {selectedSale.notes}</p>}
               {selectedSale.conditions && <p><strong>Condiciones:</strong> {selectedSale.conditions}</p>}
             </div>}
+            {salesReturns.filter((item) => item.sale_id === selectedSale.id).length > 0 && (
+              <div className="space-y-2 rounded-md border p-3 text-sm">
+                <p className="font-semibold">Devoluciones internas (no modifican la factura SAR)</p>
+                {salesReturns.filter((item) => item.sale_id === selectedSale.id).map((saleReturn) => (
+                  <div key={saleReturn.id} className="border-t pt-2">
+                    <p>{saleReturn.return_date} · Reembolso {currency(saleReturn.amount)} · {paymentMethodLabels[saleReturn.payment_method] || saleReturn.payment_method} · Cuenta {saleReturn.financial_account_id}</p>
+                    <p className="text-muted-foreground">{saleReturn.reason}</p>
+                    <p className="text-muted-foreground">{(saleReturn.sales_return_items || []).map((item: any) => {
+                      const returnedLine = selectedSale.sale_items?.find((saleItem: any) => saleItem.id === item.sale_item_id);
+                      return `${returnedLine?.recipe_name || "Producto"} × ${item.quantity}${item.restocked ? " (reingresado)" : ""}`;
+                    }).join(" · ")}</p>
+                  </div>
+                ))}
+              </div>
+            )}
             <div className="flex justify-end">
               <Button onClick={() => printReceipt()}><Printer className="mr-2 h-4 w-4" />Reimprimir factura</Button>
             </div>
             </>
           )}
+        </DialogContent>
+      </Dialog>
+      <Dialog open={returnDialogOpen} onOpenChange={setReturnDialogOpen}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-2xl">
+          <DialogHeader>
+            <DialogTitle>Devolución interna · {returnSale?.invoice_number}</DialogTitle>
+            <p className="text-sm text-muted-foreground">Se registrará el reembolso en el mismo medio y cuenta de pago. La factura SAR original no se anula ni se modifica.</p>
+          </DialogHeader>
+          <div className="space-y-4">
+            {returnLines.map((line, index) => {
+              const remaining = line.sold_quantity - line.returned_quantity;
+              const quantity = Number(line.quantity) || 0;
+              return (
+                <div key={line.sale_item_id} className="space-y-3 rounded-md border p-3">
+                  <div className="flex flex-wrap items-start justify-between gap-3">
+                    <div>
+                      <p className="font-medium">{line.recipe_name}</p>
+                      <p className="text-xs text-muted-foreground">Facturadas {line.sold_quantity} · Devueltas {line.returned_quantity} · Disponibles {remaining} · {currency(line.unit_price)} por unidad</p>
+                    </div>
+                    <label className="w-28 space-y-1 text-sm">Cantidad
+                      <Input
+                        type="number"
+                        min="0"
+                        max={remaining}
+                        step="1"
+                        value={line.quantity}
+                        disabled={remaining <= 0}
+                        onChange={(event) => setReturnLines((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, quantity: event.target.value } : item))}
+                      />
+                    </label>
+                  </div>
+                  <label className="flex items-center gap-2 text-sm">
+                    <Checkbox
+                      checked={line.restocked}
+                      disabled={remaining <= 0}
+                      onCheckedChange={(checked) => setReturnLines((current) => current.map((item, itemIndex) => itemIndex === index ? { ...item, restocked: checked === true } : item))}
+                    />
+                    Producto apto para reventa; reingresar al inventario
+                  </label>
+                </div>
+              );
+            })}
+            <label className="block space-y-1.5 text-sm">Motivo de devolución
+              <Textarea maxLength={500} value={returnReason} onChange={(event) => setReturnReason(event.target.value)} placeholder="Describe brevemente el motivo" />
+            </label>
+            <div className="flex justify-between rounded-md bg-muted/40 p-3 font-semibold">
+              <span>Reembolso estimado</span>
+              <span>{currency(returnLines.reduce((sum, line) => sum + Math.max(0, Number(line.quantity) || 0) * line.unit_price, 0))}</span>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" disabled={savingReturn} onClick={() => setReturnDialogOpen(false)}>Cancelar</Button>
+              <Button variant="destructive" disabled={savingReturn} onClick={() => void submitReturn()}>
+                {savingReturn ? "Registrando..." : "Registrar devolución y reembolso"}
+              </Button>
+            </div>
+          </div>
         </DialogContent>
       </Dialog>
     </div>
@@ -1711,6 +1912,7 @@ export function FinancePage() {
   const { toast } = useToast();
   const [settings, setSettings] = useState<any>(null);
   const [sales, setSales] = useState<any[]>([]);
+  const [salesReturns, setSalesReturns] = useState<any[]>([]);
   const [expenses, setExpenses] = useState<any[]>([]);
   const [incomes, setIncomes] = useState<any[]>([]);
   const [purchases, setPurchases] = useState<any[]>([]);
@@ -1734,6 +1936,7 @@ export function FinancePage() {
       Promise.all([
         supabase.from("finance_settings").select("*").eq("id", 1).maybeSingle(),
         supabase.from("sales").select("id,invoice_number,invoice_date,total,payment_status,paid_at,status,sale_items(cost_total)").eq("status", "issued"),
+        supabase.from("sales_returns").select("return_date,amount,sales_return_items(quantity,unit_cost,restocked)"),
         supabase.from("expenses").select("description,category,amount,expense_date,payment_status,paid_at"),
         supabase.from("additional_incomes").select("concept,amount,income_date,payment_status,paid_at"),
         supabase.from("purchases").select("purchase_number,supplier_name,total,purchase_date,payment_status,payment_method,paid_at"),
@@ -1750,13 +1953,14 @@ export function FinancePage() {
     else {
       setSettings(results[0].data);
       setSales(results[1].data || []);
-      setExpenses(results[2].data || []);
-      setIncomes(results[3].data || []);
-      setPurchases(results[4].data || []);
-      setLoans(results[5].data || []);
-      setRepayments(results[6].data || []);
-      setMaterials(results[7].data || []);
-      setIndirects(results[8].data || []);
+      setSalesReturns(results[2].data || []);
+      setExpenses(results[3].data || []);
+      setIncomes(results[4].data || []);
+      setPurchases(results[5].data || []);
+      setLoans(results[6].data || []);
+      setRepayments(results[7].data || []);
+      setMaterials(results[8].data || []);
+      setIndirects(results[9].data || []);
       setFinancialAccounts((accountsResult.data || []) as FinancialBalanceAccount[]);
       setFinancialEntries(journalResult.data);
     }
@@ -1771,13 +1975,18 @@ export function FinancePage() {
     const periodExpenses = expenses.filter((item) => inRange(item.expense_date));
     const periodIncome = incomes.filter((item) => inRange(item.income_date));
     const periodPurchases = purchases.filter((item) => inRange(item.purchase_date));
-    const billed = periodSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0);
-    const paidSales = periodSales.filter((sale) => sale.payment_status === "paid").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
+    const periodReturns = salesReturns.filter((item) => inRange(item.return_date));
+    const returnsTotal = periodReturns.reduce((sum, item) => sum + Number(item.amount || 0), 0);
+    const returnedCost = (items: any[]) => items.reduce((sum, saleReturn) =>
+      sum + (saleReturn.sales_return_items || []).reduce((total: number, item: any) =>
+        total + (item.restocked ? Number(item.unit_cost || 0) * Number(item.quantity || 0) : 0), 0), 0);
+    const billed = periodSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0) - returnsTotal;
+    const paidSales = periodSales.filter((sale) => sale.payment_status === "paid").reduce((sum, sale) => sum + Number(sale.total || 0), 0) - returnsTotal;
     const pendingSales = periodSales.filter((sale) => sale.payment_status === "pending").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
     const lostSales = periodSales.filter((sale) => sale.payment_status === "lost").reduce((sum, sale) => sum + Number(sale.total || 0), 0);
     const expensesTotal = periodExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0);
     const incomesTotal = periodIncome.reduce((sum, item) => sum + Number(item.amount || 0), 0);
-    const costOfGoods = periodSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0);
+    const costOfGoods = periodSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0) - returnedCost(periodReturns);
     const profit = billed + incomesTotal - expensesTotal - costOfGoods;
 
     const openingDate = settings?.opening_date || "0000-01-01";
@@ -1811,27 +2020,30 @@ export function FinancePage() {
     const inventoryIndirects = indirects.reduce((sum, item) => sum + Number(item.stock || 0) * Number(item.unit_cost || 0), 0);
     const stockValue = inventoryMaterials + inventoryIndirects;
     const cumulativeSales = sales.filter((sale) => sale.invoice_date >= openingDate && sale.invoice_date <= to);
+    const cumulativeReturns = salesReturns.filter((item) => item.return_date >= openingDate && item.return_date <= to);
     const cumulativeExpenses = expenses.filter((item) => item.expense_date >= openingDate && item.expense_date <= to);
     const cumulativeIncome = incomes.filter((item) => item.income_date >= openingDate && item.income_date <= to);
-    const cumulativeCostOfGoods = cumulativeSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0);
+    const cumulativeCostOfGoods = cumulativeSales.reduce((sum, sale) => sum + (sale.sale_items || []).reduce((total: number, item: any) => total + Number(item.cost_total || 0), 0), 0) - returnedCost(cumulativeReturns);
     const cumulativeProfit = cumulativeSales.reduce((sum, sale) => sum + Number(sale.total || 0), 0)
+      - cumulativeReturns.reduce((sum, item) => sum + Number(item.amount || 0), 0)
       + cumulativeIncome.reduce((sum, item) => sum + Number(item.amount || 0), 0)
       - cumulativeExpenses.reduce((sum, item) => sum + Number(item.amount || 0), 0)
       - cumulativeCostOfGoods;
     const equity = Number(settings?.opening_equity || 0) + cumulativeProfit;
     const transactionRows = [
       ...periodSales.map((item) => ({ date: item.invoice_date, type: "Venta facturada", description: item.invoice_number || "Comprobante interno", status: item.payment_status, amount: Number(item.total || 0) })),
+      ...periodReturns.map((item) => ({ date: item.return_date, type: "Devolución interna", description: "Reembolso de factura", status: "paid", amount: -Number(item.amount || 0) })),
       ...periodIncome.map((item) => ({ date: item.income_date, type: "Ingreso adicional", description: item.concept, status: item.payment_status, amount: Number(item.amount || 0) })),
       ...periodExpenses.map((item) => ({ date: item.expense_date, type: "Gasto", description: `${item.category}: ${item.description}`, status: item.payment_status, amount: -Number(item.amount || 0) })),
       ...periodPurchases.map((item) => ({ date: item.purchase_date, type: "Compra", description: `${item.purchase_number} · ${item.supplier_name}`, status: item.payment_status, amount: -Number(item.total || 0) })),
     ].sort((a, b) => b.date.localeCompare(a.date));
     return {
-      billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit,
+      billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit, returnsTotal,
       cash, bankBalance, unidentifiedBankBalance, commercialReceivables,
       loanReceivables, payables, periodPurchases: periodPurchases.reduce((sum, item) => sum + Number(item.total || 0), 0),
       stockValue, equity, transactionRows,
     };
-  }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, financialAccounts, financialEntries, from, to]);
+  }, [sales, salesReturns, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, financialAccounts, financialEntries, from, to]);
   const filteredTransactions = report.transactionRows.filter((item) =>
     [item.date, item.type, item.description, item.status, item.amount]
       .some((value) => String(value ?? "").toLowerCase().includes(transactionSearch.trim().toLowerCase())),
@@ -1866,7 +2078,7 @@ export function FinancePage() {
   };
 
   const cards = [
-    ["Ventas facturadas", report.billed], ["Pagadas", report.paidSales], ["Pendientes", report.pendingSales],
+    ["Ventas facturadas", report.billed], ["Devoluciones internas", report.returnsTotal], ["Pagadas", report.paidSales], ["Pendientes", report.pendingSales],
     ["Incobrables", report.lostSales], ["Ingresos adicionales", report.incomesTotal], ["Gastos", report.expensesTotal],
     ["Costo de productos vendidos", report.costOfGoods], ["Utilidad neta de gestión", report.profit],
   ];

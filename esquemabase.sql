@@ -4502,6 +4502,8 @@ declare
   v_tax_types jsonb;
   v_fiscal_details jsonb;
   v_customer_rtn text;
+  v_fiscal_config public.datos_facturacion%rowtype;
+  v_invoice_row public.facturas%rowtype;
 begin
   if auth.uid() is null then
     raise exception 'Debes iniciar sesión para emitir facturas.';
@@ -4519,6 +4521,14 @@ begin
   end if;
   if not exists (select 1 from public.sale_items where sale_id = p_sale_id) then
     raise exception 'El comprobante no tiene productos.';
+  end if;
+  select * into v_fiscal_config
+  from public.datos_facturacion
+  order by updated_at desc nulls last
+  limit 1
+  for update;
+  if not found then
+    raise exception 'Configure los datos fiscales del SAR antes de emitir facturas.';
   end if;
 
   v_fiscal_details := coalesce(v_sale.fiscal_details, '{}'::jsonb);
@@ -4544,7 +4554,7 @@ begin
         'cantidad', item.quantity,
         'precio_unitario', item.unit_price,
         'descuento', 0,
-        'tipo_gravamen', coalesce(v_tax_types->>item.recipe_id::text, 'gravado_15')
+        'tipo_gravamen', 'tasa_cero'
       ) as details
     from public.sale_items item
     where item.sale_id = p_sale_id
@@ -4585,6 +4595,66 @@ begin
     v_details
   );
 
+  with line_data as (
+    select
+      row_number() over (order by item.created_at, item.id) as line_number,
+      coalesce(v_tax_types->>item.recipe_id::text, 'gravado_15') as tipo_gravamen
+    from public.sale_items item
+    where item.sale_id = p_sale_id
+  ),
+  invoice_lines as (
+    select
+      detail.id,
+      line_data.tipo_gravamen,
+      round(detail.cantidad * detail.precio_unitario - detail.descuento, 2) as gross_amount,
+      case line_data.tipo_gravamen
+        when 'gravado_15' then coalesce(v_fiscal_config.tasa_isv_15, 15)
+        when 'gravado_18' then coalesce(v_fiscal_config.tasa_isv_18, 18)
+        else 0
+      end as tax_rate
+    from public.detalle_facturas detail
+    join line_data on line_data.line_number = detail.linea
+    where detail.factura_id = (v_invoice->>'id')::uuid
+  )
+  update public.detalle_facturas detail
+  set tipo_gravamen = invoice_lines.tipo_gravamen,
+      subtotal_linea = invoice_lines.gross_amount
+        - round(invoice_lines.gross_amount * invoice_lines.tax_rate / (100 + invoice_lines.tax_rate), 2),
+      isv_linea = round(invoice_lines.gross_amount * invoice_lines.tax_rate / (100 + invoice_lines.tax_rate), 2),
+      total_linea = invoice_lines.gross_amount
+  from invoice_lines
+  where detail.id = invoice_lines.id;
+
+  update public.facturas invoice
+  set subtotal = totals.subtotal,
+      descuento_total = totals.descuento_total,
+      valores_exentos = totals.valores_exentos,
+      valores_exonerados = totals.valores_exonerados,
+      valores_tasa_cero = totals.valores_tasa_cero,
+      monto_gravable_15 = totals.monto_gravable_15,
+      isv_15 = totals.isv_15,
+      monto_gravable_18 = totals.monto_gravable_18,
+      isv_18 = totals.isv_18,
+      total = totals.subtotal + totals.isv_15 + totals.isv_18,
+      fiscal_snapshot = jsonb_set(invoice.fiscal_snapshot, '{precios_incluyen_isv}', 'true'::jsonb, true)
+  from (
+    select
+      coalesce(sum(subtotal_linea), 0) as subtotal,
+      coalesce(sum(descuento), 0) as descuento_total,
+      coalesce(sum(subtotal_linea) filter (where tipo_gravamen = 'exento'), 0) as valores_exentos,
+      coalesce(sum(subtotal_linea) filter (where tipo_gravamen = 'exonerado'), 0) as valores_exonerados,
+      coalesce(sum(subtotal_linea) filter (where tipo_gravamen = 'tasa_cero'), 0) as valores_tasa_cero,
+      coalesce(sum(subtotal_linea) filter (where tipo_gravamen = 'gravado_15'), 0) as monto_gravable_15,
+      coalesce(sum(isv_linea) filter (where tipo_gravamen = 'gravado_15'), 0) as isv_15,
+      coalesce(sum(subtotal_linea) filter (where tipo_gravamen = 'gravado_18'), 0) as monto_gravable_18,
+      coalesce(sum(isv_linea) filter (where tipo_gravamen = 'gravado_18'), 0) as isv_18
+    from public.detalle_facturas
+    where factura_id = (v_invoice->>'id')::uuid
+  ) totals
+  where invoice.id = (v_invoice->>'id')::uuid
+  returning * into v_invoice_row;
+
+  v_invoice := to_jsonb(v_invoice_row);
   perform public.issue_sales_order(p_sale_id);
   update public.sales
   set fiscal_invoice_id = (v_invoice->>'id')::uuid,

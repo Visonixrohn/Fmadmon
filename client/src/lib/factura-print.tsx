@@ -65,21 +65,30 @@ function redondearMoneda(value: number) {
 }
 
 // ─── Helpers ──────────────────────────────────────────────────────────────────
-export function calcularLinea(l: LineaItem, rates: FiscalRates = {}) {
-  const sub = redondearMoneda(
-    l.cantidad * l.precioUnitario - l.descuento,
-  );
+export function calcularLinea(
+  l: LineaItem,
+  rates: FiscalRates = {},
+  preciosIncluyenIsv = false,
+) {
+  let sub = redondearMoneda(l.cantidad * l.precioUnitario - l.descuento);
   const tasa =
     l.tipoGravamen === "gravado_15"
       ? (rates.tasa_isv_15 ?? 15) / 100
       : l.tipoGravamen === "gravado_18"
         ? (rates.tasa_isv_18 ?? 18) / 100
         : 0;
-  const isv = redondearMoneda(sub * tasa);
+  const isv = preciosIncluyenIsv && tasa > 0
+    ? redondearMoneda(sub * tasa / (1 + tasa))
+    : redondearMoneda(sub * tasa);
+  if (preciosIncluyenIsv && tasa > 0) sub = redondearMoneda(sub - isv);
   return { sub, isv, total: redondearMoneda(sub + isv) };
 }
 
-export function calcularTotales(lineas: LineaItem[], rates: FiscalRates = {}) {
+export function calcularTotales(
+  lineas: LineaItem[],
+  rates: FiscalRates = {},
+  preciosIncluyenIsv = false,
+) {
   let subtotal = 0,
     exentos = 0,
     exonerados = 0,
@@ -90,7 +99,7 @@ export function calcularTotales(lineas: LineaItem[], rates: FiscalRates = {}) {
     isv18 = 0;
 
   for (const l of lineas) {
-    const { sub, isv } = calcularLinea(l, rates);
+    const { sub, isv } = calcularLinea(l, rates, preciosIncluyenIsv);
     subtotal += sub;
     if (l.tipoGravamen === "exento") exentos += sub;
     else if (l.tipoGravamen === "exonerado") exonerados += sub;
@@ -151,7 +160,8 @@ export function PrintFactura({
   lineas: LineaItem[];
 }) {
   const rates = getInvoiceFiscalRates(factura, dfact);
-  const totales = calcularTotales(lineas, rates);
+  const preciosIncluyenIsv = factura?.fiscal_snapshot?.precios_incluyen_isv === true;
+  const totales = calcularTotales(lineas, rates, preciosIncluyenIsv);
   const fiscalSnapshot = factura?.fiscal_snapshot ?? {};
   const issuer = fiscalSnapshot.emisor ?? {};
   const businessName =
@@ -274,7 +284,9 @@ export function PrintFactura({
               Descripción
             </th>
             <th style={{ textAlign: "right", width: "7%" }}>Cant.</th>
-            <th style={{ textAlign: "right", width: "13%" }}>Precio Unit.</th>
+            <th style={{ textAlign: "right", width: "13%" }}>
+              Precio Unit. {preciosIncluyenIsv ? "(ISV incl.)" : ""}
+            </th>
             <th style={{ textAlign: "right", width: "11%" }}>Desc.</th>
             <th style={{ textAlign: "right", width: "13%" }}>Gravamen</th>
             <th style={{ textAlign: "right", width: "13%" }}>Subtotal</th>
@@ -282,7 +294,7 @@ export function PrintFactura({
         </thead>
         <tbody>
           {lineas.map((l) => {
-            const { sub } = calcularLinea(l, rates);
+            const { sub } = calcularLinea(l, rates, preciosIncluyenIsv);
             return (
               <tr key={l.id} style={{ borderBottom: "1px solid #ddd" }}>
                 <td
@@ -436,10 +448,11 @@ export function buildFacturaHtml(
   branding?: PrintBranding | null,
 ): string {
   const rates = getInvoiceFiscalRates(factura, dfact);
-  const totales = calcularTotales(lineas, rates);
+  const preciosIncluyenIsv = factura?.fiscal_snapshot?.precios_incluyen_isv === true;
+  const totales = calcularTotales(lineas, rates, preciosIncluyenIsv);
   const filas = lineas
     .map((l) => {
-      const { sub } = calcularLinea(l, rates);
+      const { sub } = calcularLinea(l, rates, preciosIncluyenIsv);
       return `<tr style="border-bottom:1px solid #ddd">
         <td style="padding:4px 6px 4px 0;font-size:11px;word-break:break-word">${l.descripcion}</td>
         <td style="text-align:right;font-size:11px">${l.cantidad}</td>
@@ -542,7 +555,7 @@ export function buildFacturaHtml(
       <tr style="border-bottom:2px solid #000">
         <th style="text-align:left;padding-bottom:4px;width:38%">Descripción</th>
         <th style="text-align:right;width:7%">Cant.</th>
-        <th style="text-align:right;width:13%">Precio Unit.</th>
+        <th style="text-align:right;width:13%">Precio Unit. ${preciosIncluyenIsv ? "(ISV incl.)" : ""}</th>
         <th style="text-align:right;width:11%">Desc.</th>
         <th style="text-align:right;width:13%">Gravamen</th>
         <th style="text-align:right;width:13%">Subtotal</th>
