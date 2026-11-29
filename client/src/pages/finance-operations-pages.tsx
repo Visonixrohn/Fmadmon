@@ -239,7 +239,7 @@ export function PurchasesPage() {
           </div>
         ))}
       </CardContent></Card>
-      <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+      <Dialog open={open} onOpenChange={setOpen}><DialogContent className="max-h-[92vh] w-[96vw] overflow-y-auto sm:max-w-5xl">
         <DialogHeader><DialogTitle>Registrar compra</DialogTitle></DialogHeader>
         <div className="grid gap-3 sm:grid-cols-2">
           <label className="space-y-1.5 text-sm">Proveedor<Input value={supplier} onChange={(e) => setSupplier(e.target.value)} placeholder="Proveedor general" /></label>

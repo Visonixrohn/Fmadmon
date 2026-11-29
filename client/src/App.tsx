@@ -27,7 +27,7 @@ import Cotizar from "@/pages/cotizar";
 import ConfiguracionFiscalSar from "@/pages/configuracion-fiscal-sar";
 import NotFound from "@/pages/not-found";
 import { ConsignmentsPage } from "@/pages/consignments-pages";
-import { JournalPage, TreasuryPage } from "@/pages/treasury-pages";
+import { AccountingReportsPage, JournalPage, TreasuryPage } from "@/pages/treasury-pages";
 
 const Fields = {
   materials: [
@@ -112,6 +112,18 @@ function Router() {
       <Route path="/ventas/libro-diario">
         {() => <JournalPage />}
       </Route>
+      <Route path="/contabilidad/libro-mayor">
+        {() => <AccountingReportsPage report="ledger" />}
+      </Route>
+      <Route path="/contabilidad/flujos-efectivo">
+        {() => <AccountingReportsPage report="cash-flow" />}
+      </Route>
+      <Route path="/contabilidad/estado-resultados">
+        {() => <AccountingReportsPage report="income" />}
+      </Route>
+      <Route path="/contabilidad/balance-general">
+        {() => <AccountingReportsPage report="balance" />}
+      </Route>
       <Route path="/comercial/pedidos-web">
         {() => <WebOrdersPage />}
       </Route>
@@ -150,7 +162,6 @@ const searchRoutes = [
   ["Insumos indirectos", "/inventario/insumos"],
   ["Utensilios", "/inventario/utensilios"],
   ["Calculadora y recetas", "/produccion/calculadora"],
-  ["Recetas guardadas", "/produccion/recetas"],
   ["Producción", "/produccion/lotes"],
   ["Facturación", "/ventas/facturacion"],
   ["Crear cotización", "/cotizar"],
@@ -161,6 +172,10 @@ const searchRoutes = [
   ["Finanzas", "/ventas/finanzas"],
   ["Caja y bancos", "/ventas/caja-bancos"],
   ["Libro diario", "/ventas/libro-diario"],
+  ["Libro mayor", "/contabilidad/libro-mayor"],
+  ["Estado de Flujos de Efectivo", "/contabilidad/flujos-efectivo"],
+  ["Estado de Resultados", "/contabilidad/estado-resultados"],
+  ["Balance General", "/contabilidad/balance-general"],
   ["Pedidos web", "/comercial/pedidos-web"],
   ["Reservaciones", "/comercial/reservaciones"],
   ["Pedidos a crear", "/comercial/pedidos-crear"],

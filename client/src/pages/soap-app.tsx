@@ -732,6 +732,7 @@ export function WebProductsPage() {
   const [composition, setComposition] = useState("");
   const [uploading, setUploading] = useState(false);
   const [saving, setSaving] = useState(false);
+  const [productSearch, setProductSearch] = useState("");
 
   const load = async () => {
     setLoading(true);
@@ -899,33 +900,45 @@ export function WebProductsPage() {
           </DialogContent>
         </Dialog>
       </div>
+      <Input
+        type="search"
+        value={productSearch}
+        onChange={(event) => setProductSearch(event.target.value)}
+        placeholder="Buscar productos..."
+        aria-label="Buscar productos web"
+        className="max-w-md"
+      />
       {loading ? (
         <p className="py-12 text-center text-sm text-muted-foreground">Cargando catálogo...</p>
-      ) : products.length === 0 ? (
-        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">No hay productos en el catálogo.</CardContent></Card>
+      ) : products.filter((product) => product.name.toLowerCase().includes(productSearch.trim().toLowerCase())).length === 0 ? (
+        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">{productSearch ? "No hay coincidencias." : "No hay productos en el catálogo."}</CardContent></Card>
       ) : (
-        <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3 2xl:grid-cols-4">
-          {products.map((product) => (
+        <div className="space-y-2">
+          {products.filter((product) => product.name.toLowerCase().includes(productSearch.trim().toLowerCase())).map((product) => (
             <Card key={product.id} className="overflow-hidden">
+              <div className="flex flex-wrap items-center gap-4 p-3">
               {product.image_path ? (
-                <img src={productImageUrl(product.image_path) || ""} alt={product.name} className="h-32 w-full object-cover sm:h-36" />
+                <img src={productImageUrl(product.image_path) || ""} alt={product.name} className="h-20 w-20 rounded-md border object-cover" />
               ) : (
-                <div className="flex h-32 items-center justify-center bg-muted text-sm text-muted-foreground sm:h-36">Sin imagen</div>
+                <div className="flex h-20 w-20 items-center justify-center rounded-md border bg-muted text-xs text-muted-foreground">Sin imagen</div>
               )}
-              <CardHeader className="px-4 pb-2 pt-4">
+              <div className="min-w-48 flex-1">
+              <CardHeader className="p-0 pb-2">
                 <CardTitle className="line-clamp-1 text-base">{product.name}</CardTitle>
                 <p className="text-xs text-muted-foreground">{product.active ? "Visible en tienda" : "Oculto en tienda"}</p>
               </CardHeader>
-              <CardContent className="px-4 pb-4">
+              <CardContent className="p-0">
                 <div className="flex items-baseline gap-2">
                   {product.promotion_price !== null && <span className="text-base font-bold">{money(product.promotion_price)}</span>}
                   {product.normal_price !== null && <span className={product.promotion_price !== null ? "text-xs text-muted-foreground line-through" : "text-base font-bold"}>{money(product.normal_price)}</span>}
                 </div>
-                <div className="mt-3 flex gap-2">
-                  <Button size="sm" variant="outline" className="flex-1" onClick={() => begin(product)}>Editar</Button>
+              </CardContent>
+              </div>
+                <div className="ml-auto flex gap-2">
+                  <Button size="sm" variant="outline" onClick={() => begin(product)}>Editar</Button>
                   <Button size="sm" variant="destructive" onClick={() => remove(product)}>Eliminar</Button>
                 </div>
-              </CardContent>
+              </div>
             </Card>
           ))}
         </div>

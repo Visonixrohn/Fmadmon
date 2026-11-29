@@ -277,7 +277,8 @@ export function PromotionCalendarPage() {
 export function WebOrdersPage() {
   const { toast } = useToast();
   const [orders, setOrders] = useState<any[]>([]);
-  const [statusFilter, setStatusFilter] = useState("all");
+  const [statusFilter, setStatusFilter] = useState("pending");
+  const [detailOrder, setDetailOrder] = useState<any | null>(null);
   const [orderSearch, setOrderSearch] = useState("");
   const [paymentMethod, setPaymentMethod] = useState("cash");
   const [paymentAccountId, setPaymentAccountId] = useState("");
@@ -345,11 +346,6 @@ export function WebOrdersPage() {
     const matchesSearch = [
       order.order_number,
       order.customer_name,
-      order.customer_phone,
-      order.customer_email,
-      order.delivery_address,
-      order.total,
-      ...(order.web_order_items || []).map((item: any) => item.product_name),
     ].some((value) => String(value ?? "").toLowerCase().includes(query));
     return matchesStatus && matchesSearch;
   });
@@ -362,33 +358,16 @@ export function WebOrdersPage() {
       </PageTitle>
       <Card>
         <CardContent className="flex flex-wrap items-end gap-4 pt-6">
-          <label className="min-w-44 space-y-1.5 text-sm">Filtrar por estado
-            <Select value={statusFilter} onValueChange={setStatusFilter}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>
-                <SelectItem value="all">Todos</SelectItem>
-                <SelectItem value="pending">Pendientes</SelectItem>
-                <SelectItem value="confirmed">Reservados</SelectItem>
-                <SelectItem value="completed">Entregados</SelectItem>
-                <SelectItem value="cancelled">Cancelados</SelectItem>
-              </SelectContent>
-            </Select>
-          </label>
-          <label className="min-w-44 space-y-1.5 text-sm">Método al entregar
-            <Select value={paymentMethod} onValueChange={(method) => { setPaymentMethod(method); if (!["transfer", "card"].includes(method)) setPaymentAccountId(""); }}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent>{paymentMethods.map((method) => <SelectItem key={method} value={method}>{paymentMethodLabels[method]}</SelectItem>)}</SelectContent>
-            </Select>
-          </label>
-          {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
-          <label className="min-w-44 space-y-1.5 text-sm">Cobro al entregar
-            <Select value={paymentStatus} onValueChange={setPaymentStatus}>
-              <SelectTrigger><SelectValue /></SelectTrigger>
-              <SelectContent><SelectItem value="paid">Pagado</SelectItem><SelectItem value="pending">Pendiente</SelectItem></SelectContent>
-            </Select>
-          </label>
+          <div className="space-y-1.5 text-sm">
+            <span className="block">Filtrar por estado</span>
+            <div className="flex flex-wrap gap-2">
+              {[["pending", "Pendientes"], ["confirmed", "Reservados"], ["completed", "Entregados"], ["cancelled", "Cancelados"], ["all", "Todos"]].map(([value, label]) => (
+                <Button key={value} size="sm" type="button" variant={statusFilter === value ? "default" : "outline"} onClick={() => setStatusFilter(value)}>{label}</Button>
+              ))}
+            </div>
+          </div>
           <span className="pb-2 text-sm text-muted-foreground">{visible.length} pedido(s)</span>
-          <Input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Buscar pedidos..." aria-label="Buscar pedidos web" className="w-full max-w-sm" />
+          <Input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Buscar por pedido o nombre..." aria-label="Buscar pedidos web por pedido o nombre" className="w-full max-w-sm" />
         </CardContent>
       </Card>
       {loading ? <p className="py-10 text-center text-muted-foreground">Cargando pedidos...</p> : visible.length === 0 ? (
@@ -417,6 +396,9 @@ export function WebOrdersPage() {
                     </div>
                   ))}
                 </div>
+                <div className="flex justify-end border-t pt-3">
+                  <Button size="sm" variant="outline" onClick={() => setDetailOrder(order)}>Ver detalle</Button>
+                </div>
                 {["pending", "confirmed"].includes(order.status) && (
                   <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
                     {order.status === "pending" && <Button variant="secondary" disabled={workingId === order.id} onClick={() => updateStatus(order, "confirmed")}>{workingId === order.id ? "Procesando..." : "Reservar stock"}</Button>}
@@ -429,6 +411,34 @@ export function WebOrdersPage() {
           ))}
         </div>
       )}
+      <Dialog open={Boolean(detailOrder)} onOpenChange={(open) => { if (!open) setDetailOrder(null); }}>
+        <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-xl">
+          <DialogHeader><DialogTitle>Detalle del pedido {detailOrder?.order_number}</DialogTitle></DialogHeader>
+          {detailOrder && (
+            <div className="space-y-4 text-sm">
+              <div className="grid gap-2 sm:grid-cols-2">
+                <p><strong>Cliente:</strong> {detailOrder.customer_name}</p>
+                <p><strong>Teléfono:</strong> {detailOrder.customer_phone || "—"}</p>
+                <p><strong>Correo:</strong> {detailOrder.customer_email || "—"}</p>
+                <p><strong>Estado:</strong> {statusNames[detailOrder.status] || detailOrder.status}</p>
+                <p><strong>Fecha:</strong> {new Date(detailOrder.created_at).toLocaleString("es-HN")}</p>
+                <p><strong>Total:</strong> {currency(detailOrder.total)}</p>
+              </div>
+              {detailOrder.delivery_address && <p><strong>Dirección:</strong> {detailOrder.delivery_address}</p>}
+              <div className="border-t pt-3">
+                <p className="mb-2 font-semibold">Productos</p>
+                <div className="space-y-2">
+                  {(detailOrder.web_order_items || []).map((item: any) => (
+                    <div key={item.id} className="flex justify-between gap-3 rounded-md border p-2">
+                      <span>{item.product_name} × {item.quantity}</span><strong>{currency(item.line_total)}</strong>
+                    </div>
+                  ))}
+                </div>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
     </div>
   );
 }
@@ -889,42 +899,54 @@ type CartLine = { recipe_id: string; web_product_id: string; quantity: number; p
 
 function InternalReceipt({ sale }: { sale: any }) {
   return (
-    <div className="mx-auto w-full max-w-3xl bg-white p-8 text-black">
-      <style>{`@media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`}</style>
-      <header className="mb-6 border-b pb-4 text-center">
-        <h2 className="text-xl font-bold">FRAGANCIA Y MIEL</h2>
-        <p className="text-sm">Comprobante interno de venta</p>
-      </header>
-      <div className="mb-6 grid grid-cols-2 gap-3 text-sm">
-        <p><strong>Comprobante:</strong> {sale.invoice_number}</p>
-        <p><strong>Fecha:</strong> {sale.invoice_date}</p>
-        <p><strong>Cliente:</strong> {sale.customer_name}</p>
-        <p><strong>Teléfono:</strong> {sale.customer_phone || "—"}</p>
+    <div style={{ width: "816px", minHeight: "1056px", margin: "0 auto", background: "white", padding: "36px 40px 28px", fontFamily: "Arial, Helvetica, sans-serif", fontSize: "12px", color: "#000", boxSizing: "border-box", display: "flex", flexDirection: "column" }}>
+      <style>{`@page { size: letter portrait; margin: 10mm 12mm; } @media print { body { -webkit-print-color-adjust: exact; print-color-adjust: exact; } }`}</style>
+      <div style={{ textAlign: "center", marginBottom: "20px" }}>
+        <div style={{ width: "90px", height: "90px", margin: "0 auto", borderRadius: "50%", background: "#fef3c7", display: "flex", alignItems: "center", justifyContent: "center", fontSize: "34px" }}>🧼</div>
+        <p style={{ fontWeight: "bold", fontSize: "15px", marginTop: "6px", letterSpacing: "1px", textTransform: "uppercase" }}>FRAGANCIA Y MIEL</p>
       </div>
-      <table className="w-full border-collapse text-sm">
+      <div style={{ display: "flex", justifyContent: "space-between", marginBottom: "24px" }}>
+        <div style={{ maxWidth: "280px" }}>
+          <p style={{ fontWeight: "bold", fontSize: "11px" }}>CLIENTE</p>
+          <p>Nombre: {sale.customer_name}</p>
+          {sale.customer_phone && <p>Tel: {sale.customer_phone}</p>}
+          <p style={{ marginTop: "8px" }}>Fecha Emisión: {sale.invoice_date}</p>
+          <p>No. Documento: {sale.invoice_number}</p>
+        </div>
+        <div style={{ textAlign: "right", maxWidth: "320px" }}>
+          <p style={{ fontSize: "24px", fontWeight: "bold", color: "#1a56db" }}>FACTURA</p>
+          <p style={{ fontWeight: "bold" }}>FRAGANCIA Y MIEL</p>
+        </div>
+      </div>
+      <hr />
+      <table style={{ width: "100%", borderCollapse: "collapse", marginTop: "16px" }}>
         <thead>
-          <tr className="border-b-2 border-black text-left">
-            <th className="py-2">Producto</th>
-            <th className="py-2 text-right">Cantidad</th>
-            <th className="py-2 text-right">Precio unitario</th>
-            <th className="py-2 text-right">Total</th>
+          <tr style={{ borderBottom: "2px solid #000", textAlign: "left" }}>
+            <th style={{ paddingBottom: "4px", width: "42%" }}>Descripción</th>
+            <th style={{ textAlign: "right", width: "12%" }}>Cant.</th>
+            <th style={{ textAlign: "right", width: "16%" }}>Precio Unit.</th>
+            <th style={{ textAlign: "right", width: "15%" }}>Gravamen</th>
+            <th style={{ textAlign: "right", width: "15%" }}>Subtotal</th>
           </tr>
         </thead>
         <tbody>
           {(sale.sale_items || []).map((item: any) => (
-            <tr key={item.id} className="border-b">
-              <td className="py-2">{item.recipe_name}</td>
-              <td className="py-2 text-right">{item.quantity}</td>
-              <td className="py-2 text-right">{currency(item.unit_price)}</td>
-              <td className="py-2 text-right">{currency(item.line_total)}</td>
+            <tr key={item.id} style={{ borderBottom: "1px solid #ddd" }}>
+              <td style={{ padding: "8px 0" }}>{item.recipe_name}</td>
+              <td style={{ textAlign: "right" }}>{item.quantity}</td>
+              <td style={{ textAlign: "right" }}>{currency(item.unit_price)}</td>
+              <td style={{ textAlign: "right" }}>—</td>
+              <td style={{ textAlign: "right" }}>{currency(item.line_total)}</td>
             </tr>
           ))}
         </tbody>
       </table>
-      <p className="mt-6 text-right text-lg font-bold">Total: {currency(sale.total)}</p>
-      <p className="mt-8 border-t pt-3 text-center text-xs text-gray-600">
-        Este comprobante es de uso interno y no constituye una factura fiscal.
-      </p>
+      <div style={{ marginTop: "24px", marginLeft: "auto", width: "280px", borderTop: "2px solid #000", paddingTop: "8px" }}>
+        <p style={{ display: "flex", justifyContent: "space-between", fontSize: "16px", fontWeight: "bold" }}><span>Total:</span><span>{currency(sale.total)}</span></p>
+      </div>
+      <div style={{ marginTop: "auto", borderTop: "1px solid #ccc", paddingTop: "8px", fontSize: "10px", color: "#555", textAlign: "center" }}>
+        <p>Este comprobante es de uso interno y no constituye una factura fiscal.</p>
+      </div>
     </div>
   );
 }

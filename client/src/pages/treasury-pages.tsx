@@ -20,7 +20,7 @@ type Account = {
   active: boolean;
 };
 
-type JournalEntry = {
+export type JournalEntry = {
   source_id: string;
   source_type: "sale" | "expense" | "income" | "purchase" | "loan" | "loan_repayment" | "manual_movement";
   entry_date: string;
@@ -66,7 +66,7 @@ const methodLabels: Record<string, string> = {
   manual: "Manual",
 };
 
-async function loadJournalEntries() {
+export async function loadJournalEntries() {
   const pageSize = 1000;
   const entries: JournalEntry[] = [];
   for (let from = 0; ; from += pageSize) {
@@ -562,6 +562,106 @@ export function TreasuryPage() {
           </div>
         </DialogContent>
       </Dialog>
+    </div>
+  );
+}
+
+type AccountingReport = "ledger" | "cash-flow" | "income" | "balance";
+
+export function AccountingReportsPage({ report }: { report: AccountingReport }) {
+  const [entries, setEntries] = useState<JournalEntry[]>([]);
+  const [accounts, setAccounts] = useState<Account[]>([]);
+  const [loading, setLoading] = useState(true);
+  const [from, setFrom] = useState(firstDayOfMonth());
+  const [to, setTo] = useState(today());
+
+  useEffect(() => {
+    let active = true;
+    void Promise.all([
+      loadJournalEntries(),
+      supabase.from("financial_accounts").select("*").order("account_type").order("name"),
+    ]).then(([journal, accountResult]) => {
+      if (!active) return;
+      setEntries(journal);
+      setAccounts((accountResult.data || []) as Account[]);
+      setLoading(false);
+    }).catch(() => setLoading(false));
+    return () => { active = false; };
+  }, []);
+
+  const periodEntries = entries.filter((entry) => entry.entry_date >= from && entry.entry_date <= to);
+  const paidEntries = periodEntries.filter((entry) => entry.affects_balance);
+  const inflows = paidEntries.filter((entry) => Number(entry.amount) > 0).reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const outflows = paidEntries.filter((entry) => Number(entry.amount) < 0).reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
+  const sales = paidEntries.filter((entry) => entry.source_type === "sale").reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const income = paidEntries.filter((entry) => entry.source_type === "income").reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const expenses = paidEntries.filter((entry) => entry.source_type === "expense").reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
+  const purchases = paidEntries.filter((entry) => entry.source_type === "purchase").reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
+  const groupedLedger = periodEntries.reduce<Record<string, JournalEntry[]>>((groups, entry) => {
+    const key = entry.source_type;
+    (groups[key] ||= []).push(entry);
+    return groups;
+  }, {});
+
+  const titles: Record<AccountingReport, [string, string]> = {
+    ledger: ["Libro mayor", "Movimientos del libro diario agrupados por cuenta contable."],
+    "cash-flow": ["Estado de Flujos de Efectivo", "Entradas y salidas que afectan caja y bancos."],
+    income: ["Estado de Resultados", "Ingresos y gastos del período calculados desde el libro diario."],
+    balance: ["Balance General", "Posición financiera estimada con base en caja, préstamos y resultados acumulados."],
+  };
+  const [title, description] = titles[report];
+
+  const table = (rows: [string, number | string][]) => (
+    <Card><CardHeader><CardTitle>{title}</CardTitle></CardHeader><CardContent>
+      <table className="w-full text-sm"><tbody>
+        {rows.map(([label, value]) => (
+          <tr key={label} className="border-b last:border-0"><td className="py-3">{label}</td><td className="py-3 text-right font-medium">{typeof value === "number" ? currency(value) : value}</td></tr>
+        ))}
+      </tbody></table>
+    </CardContent></Card>
+  );
+
+  return (
+    <div className="space-y-6 p-4 md:p-6">
+      <div><h1 className="text-2xl font-bold">{title}</h1><p className="mt-1 text-sm text-muted-foreground">{description}</p></div>
+      <Card><CardContent className="flex flex-wrap items-end gap-4 pt-6">
+        <label className="space-y-1.5 text-sm">Desde<Input type="date" value={from} onChange={(event) => setFrom(event.target.value)} /></label>
+        <label className="space-y-1.5 text-sm">Hasta<Input type="date" value={to} onChange={(event) => setTo(event.target.value)} /></label>
+      </CardContent></Card>
+      {loading ? <p className="py-8 text-center text-sm text-muted-foreground">Cargando información contable...</p> : (
+        report === "ledger" ? (
+          <div className="space-y-4">
+            {Object.entries(groupedLedger).map(([sourceType, rows]) => (
+              <Card key={sourceType}><CardHeader><CardTitle>{sourceLabels[sourceType as JournalEntry["source_type"]] || sourceType}</CardTitle></CardHeader><CardContent className="overflow-x-auto">
+                <table className="w-full min-w-[720px] text-sm"><thead><tr className="border-b text-left">{["Fecha", "Referencia", "Estado", "Debe", "Haber"].map((h) => <th key={h} className="px-2 py-3">{h}</th>)}</tr></thead><tbody>
+                  {rows.map((entry) => {
+                    const amount = Number(entry.amount);
+                    return <tr key={`${entry.source_type}-${entry.source_id}`} className="border-b last:border-0"><td className="px-2 py-3">{entry.entry_date}</td><td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td><td className="px-2 py-3">{entry.affects_balance ? "Pagado" : "Pendiente"}</td><td className="px-2 py-3 text-right">{amount > 0 ? currency(amount) : "—"}</td><td className="px-2 py-3 text-right">{amount < 0 ? currency(Math.abs(amount)) : "—"}</td></tr>;
+                  })}
+                </tbody></table>
+              </CardContent></Card>
+            ))}
+            {Object.keys(groupedLedger).length === 0 && <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No hay movimientos en el período.</CardContent></Card>}
+          </div>
+        ) : report === "cash-flow" ? table([
+          ["Entradas operativas", inflows],
+          ["Salidas operativas", -outflows],
+          ["Flujo neto de efectivo", inflows - outflows],
+        ]) : report === "income" ? table([
+          ["Ventas", sales],
+          ["Otros ingresos", income],
+          ["Total ingresos", sales + income],
+          ["Gastos operativos", -expenses],
+          ["Compras", -purchases],
+          ["Resultado del período", sales + income - expenses - purchases],
+        ]) : table([
+          ["Caja y bancos", inflows - outflows],
+          ["Otros activos", 0],
+          ["Total activos", inflows - outflows],
+          ["Pasivos", 0],
+          ["Patrimonio / resultado acumulado", inflows - outflows],
+        ])
+      )}
     </div>
   );
 }

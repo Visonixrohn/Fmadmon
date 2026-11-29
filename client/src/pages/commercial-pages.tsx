@@ -118,11 +118,17 @@ export function ReservationsPage() {
         <Button onClick={() => setOpen(true)}>Nueva reserva manual</Button>
       </div>
       <Card><CardContent className="flex flex-wrap items-end gap-4 pt-6">
-        <label className="min-w-48 space-y-1.5 text-sm">Filtrar reservaciones
-          <Select value={filter} onValueChange={setFilter}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
-            <SelectItem value="active">Activas (pendientes, reservadas y manuales)</SelectItem><SelectItem value="all">Todo el historial</SelectItem><SelectItem value="pending">Pedidos pendientes</SelectItem><SelectItem value="confirmed">Pedidos reservados</SelectItem><SelectItem value="cancelled">Canceladas</SelectItem><SelectItem value="completed">Entregadas</SelectItem>
-          </SelectContent></Select>
-        </label>
+        <div className="space-y-1.5 text-sm">
+          <span className="block">Filtrar reservaciones</span>
+          <div className="flex flex-wrap gap-2">
+            {[
+              ["active", "Activas"], ["all", "Todo el historial"], ["pending", "Pendientes"],
+              ["confirmed", "Reservadas"], ["cancelled", "Canceladas"], ["completed", "Entregadas"],
+            ].map(([value, label]) => (
+              <Button key={value} size="sm" type="button" variant={filter === value ? "default" : "outline"} onClick={() => setFilter(value)}>{label}</Button>
+            ))}
+          </div>
+        </div>
         <Button variant="outline" onClick={load} disabled={loading}>Actualizar</Button>
       </CardContent></Card>
       {loading ? <p className="py-8 text-center text-muted-foreground">Cargando reservaciones...</p> : (
@@ -324,6 +330,7 @@ export function CollectionRemindersPage() {
   const [paymentMethodsBySale, setPaymentMethodsBySale] = useState<Record<string, string>>({});
   const [paymentAccountsBySale, setPaymentAccountsBySale] = useState<Record<string, string>>({});
   const [filter, setFilter] = useState("pending");
+  const [paymentSale, setPaymentSale] = useState<any | null>(null);
   const [open, setOpen] = useState(false);
   const [form, setForm] = useState<ReminderForm>(emptyReminder());
   const [loading, setLoading] = useState(true);
@@ -413,9 +420,14 @@ export function CollectionRemindersPage() {
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-4"><div><h1 className="text-2xl font-bold">Cobros pendientes</h1><p className="mt-1 text-sm text-muted-foreground">Cuentas pendientes de facturas emitidas y recordatorios manuales.</p></div><Button onClick={() => { setForm(emptyReminder()); setOpen(true); }}>Nuevo recordatorio</Button></div>
       <Card><CardContent className="flex flex-wrap items-end gap-4 pt-6">
-        <label className="min-w-44 space-y-1.5 text-sm">Estado
-          <Select value={filter} onValueChange={setFilter}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent><SelectItem value="pending">Pendientes</SelectItem><SelectItem value="done">Completados</SelectItem><SelectItem value="all">Todos</SelectItem></SelectContent></Select>
-        </label>
+        <div className="space-y-1.5 text-sm">
+          <span className="block">Estado</span>
+          <div className="flex flex-wrap gap-2">
+            {[["pending", "Pendientes"], ["done", "Completados"], ["all", "Todos"]].map(([value, label]) => (
+              <Button key={value} size="sm" type="button" variant={filter === value ? "default" : "outline"} onClick={() => setFilter(value)}>{label}</Button>
+            ))}
+          </div>
+        </div>
         <Button variant="outline" onClick={load} disabled={loading}>Actualizar</Button>
       </CardContent></Card>
       <Card>
@@ -430,27 +442,11 @@ export function CollectionRemindersPage() {
               </div>
               <div className="flex flex-wrap items-center gap-2">
                 <strong>{currency(sale.total)}</strong>
-                <Select
-                  value={paymentMethodsBySale[sale.id] || sale.payment_method || "cash"}
-                  onValueChange={(value) => {
-                    setPaymentMethodsBySale((current) => ({ ...current, [sale.id]: value }));
-                    if (!["transfer", "card"].includes(value)) setPaymentAccountsBySale((current) => ({ ...current, [sale.id]: "" }));
-                  }}
-                >
-                  <SelectTrigger className="w-40"><SelectValue /></SelectTrigger>
-                  <SelectContent>
-                    <SelectItem value="cash">Efectivo</SelectItem>
-                    <SelectItem value="transfer">Transferencia</SelectItem>
-                    <SelectItem value="card">Tarjeta</SelectItem>
-                    <SelectItem value="other">Otro</SelectItem>
-                  </SelectContent>
-                </Select>
-                {["transfer", "card"].includes(paymentMethodsBySale[sale.id] || sale.payment_method || "cash") && <BankAccountField
-                  value={paymentAccountsBySale[sale.id] || ""}
-                  onChange={(value) => setPaymentAccountsBySale((current) => ({ ...current, [sale.id]: value }))}
-                />}
-                <Button size="sm" disabled={workingSale === sale.id} onClick={() => markSalePaid(sale)}>
-                  {workingSale === sale.id ? "Registrando..." : "Marcar cobrado"}
+                <Button size="sm" disabled={workingSale === sale.id} onClick={() => {
+                  setPaymentMethodsBySale((current) => ({ ...current, [sale.id]: sale.payment_method || "cash" }));
+                  setPaymentSale(sale);
+                }}>
+                  {workingSale === sale.id ? "Registrando..." : "Registrar cobro"}
                 </Button>
               </div>
             </div>
@@ -465,6 +461,37 @@ export function CollectionRemindersPage() {
           </div>
         ))}
       </CardContent></Card>
+      <Dialog open={Boolean(paymentSale)} onOpenChange={(open) => { if (!open) setPaymentSale(null); }}>
+        <DialogContent>
+          <DialogHeader><DialogTitle>Registrar cobro</DialogTitle></DialogHeader>
+          {paymentSale && (
+            <div className="space-y-4">
+              <div className="rounded-md bg-muted p-3 text-sm">
+                <strong>{paymentSale.invoice_number}</strong> · {paymentSale.customer_name}<br />
+                <span className="text-muted-foreground">Saldo: {currency(paymentSale.total)}</span>
+              </div>
+              <label className="block space-y-1.5 text-sm">Forma de pago
+                <Select value={paymentMethodsBySale[paymentSale.id] || "cash"} onValueChange={(value) => {
+                  setPaymentMethodsBySale((current) => ({ ...current, [paymentSale.id]: value }));
+                  if (!["transfer", "card"].includes(value)) setPaymentAccountsBySale((current) => ({ ...current, [paymentSale.id]: "" }));
+                }}><SelectTrigger><SelectValue /></SelectTrigger><SelectContent>
+                  <SelectItem value="cash">Efectivo</SelectItem><SelectItem value="transfer">Transferencia</SelectItem><SelectItem value="card">Tarjeta</SelectItem><SelectItem value="other">Otro</SelectItem>
+                </SelectContent></Select>
+              </label>
+              {["transfer", "card"].includes(paymentMethodsBySale[paymentSale.id] || "cash") && <BankAccountField
+                value={paymentAccountsBySale[paymentSale.id] || ""}
+                onChange={(value) => setPaymentAccountsBySale((current) => ({ ...current, [paymentSale.id]: value }))}
+              />}
+              <div className="flex justify-end gap-2">
+                <Button variant="outline" onClick={() => setPaymentSale(null)}>Cancelar</Button>
+                <Button disabled={workingSale === paymentSale.id} onClick={() => { void markSalePaid(paymentSale); setPaymentSale(null); }}>
+                  {workingSale === paymentSale.id ? "Registrando..." : "Confirmar cobro"}
+                </Button>
+              </div>
+            </div>
+          )}
+        </DialogContent>
+      </Dialog>
       <Dialog open={open} onOpenChange={setOpen}><DialogContent>
         <DialogHeader><DialogTitle>Nuevo recordatorio de cobro</DialogTitle></DialogHeader>
         <div className="space-y-3">

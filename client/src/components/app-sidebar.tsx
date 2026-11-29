@@ -29,7 +29,6 @@ const groups: { title: string; items: NavItem[] }[] = [
   ] },
   { title: "Producción", items: [
     { title: "Producción", url: "/produccion/lotes", icon: Factory },
-    { title: "Recetas guardadas", url: "/produccion/recetas", icon: BookOpen },
     { title: "Calculadora y recetas", url: "/produccion/calculadora", icon: Calculator },
   ] },
   { title: "Ventas y finanzas", items: [
@@ -37,10 +36,17 @@ const groups: { title: string; items: NavItem[] }[] = [
     { title: "Cobros pendientes", url: "/ventas/cobros", icon: WalletCards },
     { title: "Compras", url: "/ventas/compras", icon: ShoppingCart },
     { title: "Gastos", url: "/ventas/gastos", icon: Receipt },
-    { title: "Caja y bancos", url: "/ventas/caja-bancos", icon: WalletCards },
-    { title: "Libro diario", url: "/ventas/libro-diario", icon: BookOpen },
     { title: "Finanzas", url: "/ventas/finanzas", icon: Landmark },
     { title: "Prestado", url: "/ventas/prestado", icon: TrendingDown },
+    { title: "Configuración Fiscal / SAR", url: "/administracion/configuracion-fiscal-sar", icon: ShieldCheck },
+  ] },
+  { title: "Contabilidad", items: [
+    { title: "Caja y bancos", url: "/ventas/caja-bancos", icon: WalletCards },
+    { title: "Libro diario", url: "/ventas/libro-diario", icon: BookOpen },
+    { title: "Libro mayor", url: "/contabilidad/libro-mayor", icon: BookOpen },
+    { title: "Estado de Flujos de Efectivo", url: "/contabilidad/flujos-efectivo", icon: TrendingDown },
+    { title: "Estado de Resultados", url: "/contabilidad/estado-resultados", icon: ReceiptText },
+    { title: "Balance General", url: "/contabilidad/balance-general", icon: Landmark },
   ] },
   { title: "Comercial", items: [
     { title: "Pedidos web", url: "/comercial/pedidos-web", icon: Globe },
@@ -52,7 +58,6 @@ const groups: { title: string; items: NavItem[] }[] = [
   { title: "Administración", items: [
     { title: "Productos web", url: "/administracion/productos-web", icon: PanelsTopLeft },
     { title: "Configuración web", url: "/administracion/configuracion-web", icon: Settings },
-    { title: "Configuración Fiscal / SAR", url: "/administracion/configuracion-fiscal-sar", icon: ShieldCheck },
   ] },
 ];
 
