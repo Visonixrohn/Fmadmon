@@ -28,6 +28,37 @@ const paymentMethodLabels: Record<string, string> = {
   cash: "Efectivo", transfer: "Transferencia", card: "Tarjeta", other: "Otro",
 };
 
+type FinancialBalanceAccount = {
+  code: string;
+  account_type: string;
+  opening_balance: number | string;
+};
+
+type FinancialBalanceEntry = {
+  source_id: string;
+  entry_date: string;
+  amount: number | string;
+  account_id: string | null;
+  affects_balance: boolean;
+};
+
+async function loadFinancialBalanceEntries() {
+  const pageSize = 1000;
+  const entries: FinancialBalanceEntry[] = [];
+  for (let from = 0; ; from += pageSize) {
+    const { data, error } = await supabase
+      .from("financial_journal")
+      .select("source_id,entry_date,amount,account_id,affects_balance")
+      .order("entry_date", { ascending: true })
+      .order("source_id", { ascending: true })
+      .range(from, from + pageSize - 1);
+    if (error) return { data: [] as FinancialBalanceEntry[], error };
+    const page = (data || []) as FinancialBalanceEntry[];
+    entries.push(...page);
+    if (page.length < pageSize) return { data: entries, error: null };
+  }
+}
+
 export type BatchStock = {
   id: string;
   recipe_id: string;
@@ -1236,6 +1267,8 @@ export function FinancePage() {
   const [purchases, setPurchases] = useState<any[]>([]);
   const [loans, setLoans] = useState<any[]>([]);
   const [repayments, setRepayments] = useState<any[]>([]);
+  const [financialAccounts, setFinancialAccounts] = useState<FinancialBalanceAccount[]>([]);
+  const [financialEntries, setFinancialEntries] = useState<FinancialBalanceEntry[]>([]);
   const [materials, setMaterials] = useState<any[]>([]);
   const [indirects, setIndirects] = useState<any[]>([]);
   const [from, setFrom] = useState(`${today().slice(0, 8)}01`);
@@ -1248,18 +1281,22 @@ export function FinancePage() {
 
   const load = async () => {
     setLoading(true);
-    const results = await Promise.all([
-      supabase.from("finance_settings").select("*").eq("id", 1).maybeSingle(),
-      supabase.from("sales").select("id,invoice_number,invoice_date,total,payment_status,paid_at,status,sale_items(cost_total)").eq("status", "issued"),
-      supabase.from("expenses").select("description,category,amount,expense_date,payment_status,paid_at"),
-      supabase.from("additional_incomes").select("concept,amount,income_date,payment_status,paid_at"),
-      supabase.from("purchases").select("purchase_number,supplier_name,total,purchase_date,payment_status,payment_method,paid_at"),
-      supabase.from("business_loans").select("id,principal,loan_date"),
-      supabase.from("business_loan_repayments").select("business_loan_id,amount,payment_date"),
-      supabase.from("materials").select("initial_stock,purchased,used,unit_cost"),
-      supabase.from("indirects").select("stock,unit_cost"),
+    const [results, accountsResult, journalResult] = await Promise.all([
+      Promise.all([
+        supabase.from("finance_settings").select("*").eq("id", 1).maybeSingle(),
+        supabase.from("sales").select("id,invoice_number,invoice_date,total,payment_status,paid_at,status,sale_items(cost_total)").eq("status", "issued"),
+        supabase.from("expenses").select("description,category,amount,expense_date,payment_status,paid_at"),
+        supabase.from("additional_incomes").select("concept,amount,income_date,payment_status,paid_at"),
+        supabase.from("purchases").select("purchase_number,supplier_name,total,purchase_date,payment_status,payment_method,paid_at"),
+        supabase.from("business_loans").select("id,principal,loan_date"),
+        supabase.from("business_loan_repayments").select("business_loan_id,amount,payment_date"),
+        supabase.from("materials").select("initial_stock,purchased,used,unit_cost"),
+        supabase.from("indirects").select("stock,unit_cost"),
+      ]),
+      supabase.from("financial_accounts").select("code,account_type,opening_balance"),
+      loadFinancialBalanceEntries(),
     ]);
-    const error = results.find((result) => result.error)?.error;
+    const error = results.find((result) => result.error)?.error || accountsResult.error || journalResult.error;
     if (error) toast({ title: "No se pudieron cargar los datos financieros", description: error.message, variant: "destructive" });
     else {
       setSettings(results[0].data);
@@ -1271,6 +1308,8 @@ export function FinancePage() {
       setRepayments(results[6].data || []);
       setMaterials(results[7].data || []);
       setIndirects(results[8].data || []);
+      setFinancialAccounts((accountsResult.data || []) as FinancialBalanceAccount[]);
+      setFinancialEntries(journalResult.data);
     }
     setLoading(false);
   };
@@ -1299,21 +1338,25 @@ export function FinancePage() {
     const outstandingPayables = purchases
       .filter((purchase) => purchase.payment_status === "pending" && purchase.purchase_date >= openingDate && purchase.purchase_date <= to)
       .reduce((sum, purchase) => sum + Number(purchase.total || 0), 0);
-    const cashSales = sales
-      .filter((sale) => sale.status === "issued" && sale.payment_status === "paid" && sale.paid_at?.slice(0, 10) >= openingDate && sale.paid_at?.slice(0, 10) <= to)
-      .reduce((sum, sale) => sum + Number(sale.total || 0), 0);
-    const cashIncome = incomes.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-    const cashExpense = expenses.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
-    const cashPurchases = purchases.filter((item) => item.payment_status === "paid" && item.paid_at?.slice(0, 10) >= openingDate && item.paid_at?.slice(0, 10) <= to).reduce((sum, item) => sum + Number(item.total || 0), 0);
+    const accountBalances = financialAccounts.map((account) => {
+      const movementTotal = financialEntries
+        .filter((entry) => entry.affects_balance && entry.account_id === account.code &&
+          entry.entry_date >= openingDate && entry.entry_date <= to)
+        .reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
+      return { ...account, expectedBalance: Number(account.opening_balance || 0) + movementTotal };
+    });
+    const cash = accountBalances.filter((account) => account.account_type === "cash")
+      .reduce((sum, account) => sum + account.expectedBalance, 0);
+    const bankBalance = accountBalances.filter((account) => account.account_type === "bank")
+      .reduce((sum, account) => sum + account.expectedBalance, 0);
+    const unidentifiedBankBalance = accountBalances.filter((account) => account.account_type === "unassigned")
+      .reduce((sum, account) => sum + account.expectedBalance, 0);
     const loansAtDate = loans.filter((loan) => loan.loan_date <= to);
-    const loansTaken = loans.filter((loan) => loan.loan_date > openingDate && loan.loan_date <= to).reduce((sum, loan) => sum + Number(loan.principal || 0), 0);
-    const repaymentsPaid = repayments.filter((item) => item.payment_date > openingDate && item.payment_date <= to).reduce((sum, item) => sum + Number(item.amount || 0), 0);
     const loanReceivables = loansAtDate.reduce((sum, loan) => {
       const repaid = repayments.filter((item) => item.business_loan_id === loan.id && item.payment_date <= to).reduce((total, item) => total + Number(item.amount || 0), 0);
       return sum + Math.max(Number(loan.principal || 0) - repaid, 0);
     }, 0);
-    const cash = Number(settings?.opening_cash || 0) + cashSales + cashIncome + repaymentsPaid - cashExpense - cashPurchases - loansTaken;
-    const receivables = Number(settings?.opening_receivables || 0) + outstandingReceivables + loanReceivables;
+    const commercialReceivables = Number(settings?.opening_receivables || 0) + outstandingReceivables;
     const payables = Number(settings?.opening_payables || 0) + outstandingPayables;
     const inventoryMaterials = materials.reduce((sum, item) => sum + (Number(item.initial_stock || 0) + Number(item.purchased || 0) - Number(item.used || 0)) * Number(item.unit_cost || 0), 0);
     const inventoryIndirects = indirects.reduce((sum, item) => sum + Number(item.stock || 0) * Number(item.unit_cost || 0), 0);
@@ -1335,11 +1378,11 @@ export function FinancePage() {
     ].sort((a, b) => b.date.localeCompare(a.date));
     return {
       billed, paidSales, pendingSales, lostSales, expensesTotal, incomesTotal, costOfGoods, profit,
-      cash, receivables, commercialReceivables: Number(settings?.opening_receivables || 0) + outstandingReceivables,
+      cash, bankBalance, unidentifiedBankBalance, commercialReceivables,
       loanReceivables, payables, periodPurchases: periodPurchases.reduce((sum, item) => sum + Number(item.total || 0), 0),
       stockValue, equity, transactionRows,
     };
-  }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, from, to]);
+  }, [sales, expenses, incomes, purchases, loans, repayments, materials, indirects, settings, financialAccounts, financialEntries, from, to]);
   const filteredTransactions = report.transactionRows.filter((item) =>
     [item.date, item.type, item.description, item.status, item.amount]
       .some((value) => String(value ?? "").toLowerCase().includes(transactionSearch.trim().toLowerCase())),
@@ -1395,15 +1438,20 @@ export function FinancePage() {
           </div>
           <div className="grid gap-4 lg:grid-cols-2">
             <Card>
-              <CardHeader><CardTitle>Balance de gestión al {to}</CardTitle></CardHeader>
+              <CardHeader>
+                <CardTitle>Balance de gestión al {to}</CardTitle>
+                <p className="text-sm text-muted-foreground">El efectivo y los bancos se calculan por separado según la cuenta de cada movimiento. El capital representa aportaciones y resultados acumulados, no solo el dinero disponible.</p>
+              </CardHeader>
               <CardContent className="space-y-3">
                 {[
                   ["Efectivo estimado", report.cash],
+                  ["Cuentas bancarias estimadas", report.bankBalance],
+                  ["Transferencias por identificar", report.unidentifiedBankBalance],
                   ["Cuentas por cobrar comerciales", report.commercialReceivables],
                   ["Valor prestado pendiente de cobro", report.loanReceivables],
-                  ["Cuentas por cobrar comerciales y préstamos", report.receivables],
                   ["Inventario de materiales e insumos", report.stockValue],
-                  ["Activos estimados", report.cash + report.receivables + report.stockValue],
+                  ["Activos estimados", report.cash + report.bankBalance + report.unidentifiedBankBalance +
+                    report.commercialReceivables + report.loanReceivables + report.stockValue],
                   ["Cuentas por pagar", report.payables],
                   ["Capital inicial + resultado acumulado desde apertura", report.equity],
                 ].map(([label, value]) => <div key={String(label)} className="flex justify-between gap-4 border-b pb-2 text-sm last:border-0"><span>{String(label)}</span><strong className="whitespace-nowrap">{currency(Number(value))}</strong></div>)}
