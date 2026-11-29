@@ -165,6 +165,7 @@ export function TreasuryPage() {
   const bankExpected = accountRows.filter((account) => account.account_type === "bank").reduce((sum, account) => sum + account.expectedBalance, 0);
   const unidentifiedBankExpected = accountRows.filter((account) => account.account_type === "unassigned").reduce((sum, account) => sum + account.expectedBalance, 0);
   const expectedLiquid = cashExpected + bankExpected + unidentifiedBankExpected;
+  const expectedTotalBalance = expectedLiquid + loansOutstanding;
   const bankCount = accountRows.filter((account) => account.account_type === "bank" && account.active).length;
   const accountsNeedingReport = accountRows.filter((account) =>
     (account.account_type !== "unassigned" || Math.abs(account.expectedBalance) > 0.005) &&
@@ -336,13 +337,14 @@ export function TreasuryPage() {
         {openingDate !== "0000-01-01" && <p className="pb-2 text-xs text-muted-foreground">Movimientos desde {openingDate}</p>}
       </div>
 
-      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-5">
+      <div className="grid gap-4 sm:grid-cols-2 xl:grid-cols-3">
         {[
           ["Efectivo esperado", cashExpected],
           ["Bancos esperados", bankExpected],
           ["Transferencias por identificar", unidentifiedBankExpected],
           ["Dinero prestado pendiente", loansOutstanding],
           ["Dinero disponible esperado", expectedLiquid],
+          ["Balance total esperado", expectedTotalBalance],
         ].map(([label, amount]) => (
           <Card key={String(label)}>
             <CardHeader className="pb-2"><CardTitle className="text-sm text-muted-foreground">{String(label)}</CardTitle></CardHeader>
@@ -358,7 +360,11 @@ export function TreasuryPage() {
         </CardHeader>
         <CardContent className="space-y-3">
           {loading ? <p className="py-6 text-center text-sm text-muted-foreground">Cargando saldos...</p> : accountRows.map((account) => (
-            <div key={account.code} className="grid gap-3 rounded-lg border p-4 lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_minmax(0,1fr)_auto] lg:items-center">
+            <div key={account.code} className={`grid gap-3 rounded-lg border p-4 lg:items-center ${
+              account.account_type === "unassigned"
+                ? "lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto]"
+                : "lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_auto]"
+            }`}>
               <div className="flex items-center gap-3">
                 {account.account_type === "cash" ? <Banknote className="h-5 w-5 text-muted-foreground" /> : <Landmark className="h-5 w-5 text-muted-foreground" />}
                 <div className="min-w-0">
@@ -374,7 +380,9 @@ export function TreasuryPage() {
                   ? account.reported_balance
                   : account.expectedBalance)}</strong>
                 <span className="text-xs text-muted-foreground">
-                  {account.reported_date === asOf && account.reported_balance != null ? "Saldo real contado" : "Calculado por movimientos"}
+                  {account.reported_date === asOf && account.reported_balance != null
+                    ? `Reportado al ${account.reported_date}`
+                    : "Calculado por movimientos"}
                 </span>
               </div> : account.account_type === "cash" ? <div className="space-y-2 text-sm">
                 <p>Saldo inicial <strong className="block">{currency(account.opening_balance)}</strong></p>
@@ -384,18 +392,8 @@ export function TreasuryPage() {
                 ? <div className="space-y-2 text-sm text-amber-800">
                   <p>{unassignedEntries.length} movimiento(s) pendiente(s) de asignar.</p>
                   <Button size="sm" variant="outline" onClick={() => setUnassignedDialogOpen(true)}>Identificar movimientos</Button>
-                </div>
-                : <label className="space-y-1 text-sm">Saldo real contado
-                  <Input type="number" step="0.01" value={reportedBalances[account.code] ?? ""} onChange={(event) => setReportedBalances((current) => ({ ...current, [account.code]: event.target.value }))} placeholder="Ingresa el saldo actual" />
-                </label>}
+                </div> : null}
               <div className="flex flex-wrap items-center gap-2">
-                {account.account_type === "cash" && account.reported_balance != null && account.reported_date === asOf && <Badge variant={Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "secondary" : "destructive"}>
-                  {Math.abs(account.expectedBalance - Number(account.reported_balance)) < 0.01 ? "Cuadra" : `Diferencia ${currency(account.expectedBalance - Number(account.reported_balance))}`}
-                </Badge>}
-                {account.account_type === "cash" && account.reported_balance != null && account.reported_date !== asOf && <span className="text-xs text-muted-foreground">Saldo reportado al {account.reported_date || "sin fecha"}</span>}
-                {account.account_type === "cash" && <Button size="sm" variant="outline" disabled={savingAccount === account.code} onClick={() => void saveReportedBalance(account)}>
-                  {savingAccount === account.code ? "Guardando..." : "Guardar"}
-                </Button>}
                 {account.account_type !== "unassigned" && account.active && <Button size="sm" variant="outline" onClick={() => setMovementAccount(account)}>
                   <Plus className="mr-1 h-4 w-4" />Movimiento
                 </Button>}
