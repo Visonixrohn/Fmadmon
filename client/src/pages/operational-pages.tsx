@@ -295,9 +295,6 @@ export function WebOrdersPage() {
   const [statusFilter, setStatusFilter] = useState("pending");
   const [detailOrder, setDetailOrder] = useState<any | null>(null);
   const [orderSearch, setOrderSearch] = useState("");
-  const [paymentMethod, setPaymentMethod] = useState("cash");
-  const [paymentAccountId, setPaymentAccountId] = useState("");
-  const [paymentStatus, setPaymentStatus] = useState("paid");
   const [loading, setLoading] = useState(true);
   const [workingId, setWorkingId] = useState<string | null>(null);
 
@@ -321,36 +318,7 @@ export function WebOrdersPage() {
     if (error) toast({ title: "No se pudo actualizar el pedido", description: error.message, variant: "destructive" });
     else {
       toast({ title: status === "confirmed" ? "Pedido reservado; el stock quedó apartado" : "Pedido cancelado" });
-      await load();
-    }
-  };
-
-  const complete = async (order: any) => {
-    if (["transfer", "card"].includes(paymentMethod) && !paymentAccountId) {
-      toast({ title: "Selecciona la cuenta bancaria para este cobro", variant: "destructive" });
-      return;
-    }
-    setWorkingId(order.id);
-    const { data: saleId, error } = await supabase.rpc("complete_web_order", {
-      p_order_id: order.id,
-      p_payment_method: paymentMethod,
-      p_payment_status: paymentStatus,
-    });
-    if (!error && saleId) {
-      const { error: accountError } = await supabase.from("sales")
-        .update({ financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null })
-        .eq("id", saleId);
-      if (accountError) {
-        setWorkingId(null);
-        toast({ title: "Pedido facturado, pero no se asignó la cuenta bancaria", description: `${accountError.message} Corrígelo desde el libro diario.`, variant: "destructive" });
-        await load();
-        return;
-      }
-    }
-    setWorkingId(null);
-    if (error) toast({ title: "No se pudo entregar el pedido", description: error.message, variant: "destructive" });
-    else {
-      toast({ title: "Pedido entregado y facturado" });
+      if (status === "confirmed") setStatusFilter("confirmed");
       await load();
     }
   };
@@ -417,7 +385,7 @@ export function WebOrdersPage() {
                 {["pending", "confirmed"].includes(order.status) && (
                   <div className="flex flex-wrap justify-end gap-2 border-t pt-3">
                     {order.status === "pending" && <Button variant="secondary" disabled={workingId === order.id} onClick={() => updateStatus(order, "confirmed")}>{workingId === order.id ? "Procesando..." : "Reservar stock"}</Button>}
-                    {order.status === "confirmed" && <Button disabled={workingId === order.id} onClick={() => complete(order)}>{workingId === order.id ? "Procesando..." : "Entregar y facturar"}</Button>}
+                    {order.status === "confirmed" && <Button asChild><Link href={`/ventas/facturacion?web_order_id=${encodeURIComponent(order.id)}`}>Facturar y entregar</Link></Button>}
                     <Button variant="destructive" disabled={workingId === order.id} onClick={() => updateStatus(order, "cancelled")}>Cancelar</Button>
                   </div>
                 )}
@@ -910,7 +878,7 @@ export function ProductionPage() {
   );
 }
 
-type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event"; tipo_gravamen: TipoGravamen };
+type CartLine = { recipe_id: string; web_product_id: string; quantity: number; price_type: "detail" | "wholesale" | "event"; tipo_gravamen: TipoGravamen; unit_price?: number };
 type ReturnLine = {
   sale_item_id: string;
   recipe_name: string;
@@ -1000,6 +968,7 @@ export function SalesPage() {
   const [sales, setSales] = useState<any[]>([]);
   const [fiscalConfig, setFiscalConfig] = useState<any>(null);
   const [reservation, setReservation] = useState<any>(null);
+  const [webOrder, setWebOrder] = useState<any>(null);
   const [selectedSale, setSelectedSale] = useState<any>(null);
   const [selectedFiscalInvoice, setSelectedFiscalInvoice] = useState<any>(null);
   const [saleDetailOpen, setSaleDetailOpen] = useState(false);
@@ -1039,15 +1008,16 @@ export function SalesPage() {
   const [confirmReservationSaleOpen, setConfirmReservationSaleOpen] = useState(false);
   const [printBranding, setPrintBranding] = useState<PrintBranding | null>(null);
   const reservationId = new URLSearchParams(window.location.search).get("reservation_id");
+  const webOrderId = new URLSearchParams(window.location.search).get("web_order_id");
 
   const printReceipt = useReactToPrint({
     contentRef: receiptRef,
     documentTitle: selectedSale?.invoice_number || "Comprobante interno",
   });
 
-  const load = async (reservationForInvoice = reservationId) => {
+  const load = async (reservationForInvoice = reservationId, webOrderForInvoice = webOrderId) => {
     setLoading(true);
-    const [recipeResult, salesResult, productResult, inventory, reservationResult, fiscalConfigResult, returnsResult] = await Promise.all([
+    const [recipeResult, salesResult, productResult, inventory, reservationResult, webOrderResult, fiscalConfigResult, returnsResult] = await Promise.all([
       supabase.from("recipes").select("id,name,price_detail,price_wholesale,price_event,batch_size,soap_weight,margin").order("name"),
       supabase.from("sales").select("*,sale_items(*)").in("status", ["draft", "issued"]).order("created_at", { ascending: false }).limit(100),
       supabase.from("web_products").select("id,name,image_path,normal_price,promotion_price,active").order("name"),
@@ -1055,12 +1025,15 @@ export function SalesPage() {
       reservationForInvoice
         ? supabase.from("manual_reservations").select("*").eq("id", reservationForInvoice).maybeSingle()
         : Promise.resolve({ data: null, error: null }),
+      webOrderForInvoice
+        ? supabase.from("web_orders").select("*,web_order_items(*)").eq("id", webOrderForInvoice).maybeSingle()
+        : Promise.resolve({ data: null, error: null }),
       supabase.from("datos_facturacion").select("*").order("updated_at", { ascending: false }).limit(1).maybeSingle(),
       supabase.from("sales_returns")
         .select("id,sale_id,return_date,reason,amount,payment_method,financial_account_id,sales_return_items(sale_item_id,quantity,restocked)")
         .order("created_at", { ascending: false }),
     ]);
-    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || fiscalConfigResult.error || returnsResult.error;
+    const error = recipeResult.error || salesResult.error || productResult.error || inventory.error || reservationResult.error || webOrderResult.error || fiscalConfigResult.error || returnsResult.error;
     if (error) toast({ title: "No se pudo cargar facturación", description: error.message, variant: "destructive" });
     else {
       const recipeRows = recipeResult.data || [];
@@ -1091,6 +1064,27 @@ export function SalesPage() {
           setCart([{ recipe_id: recipe.id, web_product_id: product.id, quantity: Number(reserved.quantity), price_type: "detail", tipo_gravamen: "gravado_15" }]);
           setIsCreatingInvoice(true);
         }
+      } else if (webOrderForInvoice) {
+        const order = webOrderResult.data;
+        if (!order || order.status !== "confirmed" || !order.web_order_items?.length) {
+          toast({ title: "No se puede facturar el pedido", description: "El pedido debe estar reservado y tener productos.", variant: "destructive" });
+        } else {
+          setWebOrder(order);
+          setCustomer(order.customer_name);
+          setCustomerRtn("9999999999999");
+          setPhone(order.customer_phone || "");
+          setCustomerEmail(order.customer_email || "");
+          setCustomerAddress(order.delivery_address || "");
+          setCart(order.web_order_items.map((item: any) => ({
+            recipe_id: item.recipe_id,
+            web_product_id: item.web_product_id,
+            quantity: Number(item.quantity),
+            price_type: "detail",
+            tipo_gravamen: "gravado_15",
+            unit_price: Number(item.unit_price),
+          })));
+          setIsCreatingInvoice(true);
+        }
       }
     }
     setLoading(false);
@@ -1111,6 +1105,7 @@ export function SalesPage() {
   }, []);
 
   const priceFor = (line: CartLine) => {
+    if (line.unit_price !== undefined) return line.unit_price;
     const recipe = recipes.find((item) => item.id === line.recipe_id);
     const product = products.find((item) => item.id === line.web_product_id);
     const price = line.price_type === "detail"
@@ -1187,6 +1182,7 @@ export function SalesPage() {
     setPaymentAccountId("");
     setCart([]);
     setReservation(null);
+    setWebOrder(null);
   };
 
   const openNewInvoice = () => {
@@ -1197,9 +1193,10 @@ export function SalesPage() {
   const closeInvoiceForm = () => {
     setIsCreatingInvoice(false);
     resetInvoiceForm();
-    if (reservationId) {
+    if (reservationId || webOrderId) {
       const currentUrl = new URL(window.location.href);
       currentUrl.searchParams.delete("reservation_id");
+      currentUrl.searchParams.delete("web_order_id");
       window.history.replaceState(null, "", currentUrl);
     }
   };
@@ -1280,6 +1277,41 @@ export function SalesPage() {
       fiscal_details: fiscalDetails,
       financial_account_id: ["transfer", "card"].includes(paymentMethod) ? paymentAccountId : null,
     };
+    if (webOrder) {
+      const { data: result, error } = await supabase.rpc("complete_web_order_sar", {
+        p_order_id: webOrder.id,
+        p_customer_name: customer.trim(),
+        p_customer_phone: phone.trim() || null,
+        p_payment_method: paymentMethod,
+        p_payment_status: paymentStatus,
+        p_customer_rtn: customerRtn.trim() || null,
+        p_customer_address: customerAddress.trim() || null,
+        p_customer_email: customerEmail.trim() || null,
+        p_fiscal_details: fiscalDetails,
+        p_financial_account_id: invoiceDetails.financial_account_id,
+      });
+      if (error) {
+        setSaving(false);
+        toast({ title: "No se pudo emitir la factura del pedido", description: error.message, variant: "destructive" });
+        return;
+      }
+      if (!result?.sale_id || !result?.factura?.numero_factura) {
+        setSaving(false);
+        toast({ title: "No se pudo emitir la factura SAR", description: "La operación no devolvió un correlativo fiscal.", variant: "destructive" });
+        return;
+      }
+      setSaving(false);
+      toast({ title: `Factura SAR ${result.factura.numero_factura} emitida; pedido entregado` });
+      setCart([]);
+      setWebOrder(null);
+      setIsCreatingInvoice(false);
+      setConfirmReservationSaleOpen(false);
+      const currentUrl = new URL(window.location.href);
+      currentUrl.searchParams.delete("web_order_id");
+      window.history.replaceState(null, "", currentUrl);
+      await load(null, null);
+      return;
+    }
     if (reservation) {
       const { data: result, error } = await supabase.rpc("complete_manual_reservation_sar", {
         p_reservation_id: reservation.id,
@@ -1314,7 +1346,7 @@ export function SalesPage() {
       const currentUrl = new URL(window.location.href);
       currentUrl.searchParams.delete("reservation_id");
       window.history.replaceState(null, "", currentUrl);
-      await load(null);
+      await load(null, null);
       return;
     }
     const { data: saleId, error } = await supabase.rpc("save_web_products_sales_order", {
@@ -1530,6 +1562,7 @@ export function SalesPage() {
       {isCreatingInvoice && (
         <>
           {reservation && <p className="rounded-md bg-muted p-3 text-sm">Factura del apartado de {reservation.product_name} · {reservation.quantity} unidad(es). La reservación se completará al emitir.</p>}
+          {webOrder && <p className="rounded-md bg-muted p-3 text-sm">Pedido {webOrder.order_number} · {webOrder.customer_name}. Se marcará entregado cuando se emita la factura.</p>}
           <Card className={fiscalConfigReady ? "border-primary/30" : "border-destructive/50"}>
             <CardHeader className="pb-2">
               <CardTitle className="text-base">Autorización fiscal SAR</CardTitle>
@@ -1610,6 +1643,7 @@ export function SalesPage() {
                   </label>
                   <label className="space-y-1.5 text-sm">RTN
                     <Input value={customerRtn} maxLength={14} onChange={(event) => setCustomerRtn(event.target.value.replace(/\D/g, "").slice(0, 14))} placeholder="RTN (14 dígitos)" />
+                    {webOrder && customerRtn === "9999999999999" && <span className="block text-xs text-amber-700">RTN provisional; reemplázalo por uno válido de 14 dígitos antes de emitir.</span>}
                   </label>
                   <label className="space-y-1.5 text-sm">Dirección
                     <Input value={customerAddress} onChange={(event) => setCustomerAddress(event.target.value)} placeholder="Dirección del cliente" />
@@ -1625,8 +1659,8 @@ export function SalesPage() {
 
               <Card>
                 <CardHeader className="flex flex-row items-center justify-between space-y-0">
-                  <div><CardTitle>Ítems / Servicios</CardTitle>{reservation && <p className="mt-1 text-sm text-muted-foreground">Producto apartado: {reservation.product_name} × {reservation.quantity}</p>}</div>
-                  {!reservation && <Button type="button" onClick={() => setLineDialogOpen(true)}><Search className="mr-2 h-4 w-4" />Agregar</Button>}
+                  <div><CardTitle>Ítems / Servicios</CardTitle>{reservation && <p className="mt-1 text-sm text-muted-foreground">Producto apartado: {reservation.product_name} × {reservation.quantity}</p>}{webOrder && <p className="mt-1 text-sm text-muted-foreground">Productos y precios del pedido {webOrder.order_number}</p>}</div>
+                  {!reservation && !webOrder && <Button type="button" onClick={() => setLineDialogOpen(true)}><Search className="mr-2 h-4 w-4" />Agregar</Button>}
                 </CardHeader>
                 <CardContent>
                   {cart.length === 0 ? <div className="rounded-md border border-dashed py-8 text-center text-sm text-muted-foreground">Sin ítems. Haga clic en "Agregar".</div> : (
@@ -1642,7 +1676,7 @@ export function SalesPage() {
                           <span className="text-sm sm:text-right">{line.quantity}</span>
                           <span className="text-sm sm:text-right">{currency(unitPrice)}</span>
                           <span className="font-medium sm:text-right">{currency(line.quantity * unitPrice)}</span>
-                          {!reservation && <Button type="button" size="icon" variant="ghost" aria-label="Quitar ítem" onClick={() => setCart((current) => current.filter((_, lineIndex) => lineIndex !== index))}><Trash2 className="h-4 w-4" /></Button>}
+                          {!reservation && !webOrder && <Button type="button" size="icon" variant="ghost" aria-label="Quitar ítem" onClick={() => setCart((current) => current.filter((_, lineIndex) => lineIndex !== index))}><Trash2 className="h-4 w-4" /></Button>}
                         </div>;
                       })}
                     </div>
@@ -1708,9 +1742,9 @@ export function SalesPage() {
                 </label>
                 {["transfer", "card"].includes(paymentMethod) && <BankAccountField value={paymentAccountId} onChange={setPaymentAccountId} />}
                 <div className="space-y-2 pt-2">
-                  {!reservation && <Button className="w-full" variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
-                  <Button className="w-full" disabled={saving || !cart.length || !fiscalConfigReady} onClick={() => reservation ? setConfirmReservationSaleOpen(true) : save(true)}>
-                    <ClipboardList className="mr-2 h-4 w-4" />{saving ? "Procesando..." : "Emitir factura"}
+                  {!reservation && !webOrder && <Button className="w-full" variant="outline" disabled={saving} onClick={() => save(false)}>{saving ? "Guardando..." : "Guardar borrador"}</Button>}
+                  <Button className="w-full" disabled={saving || !cart.length || !fiscalConfigReady} onClick={() => reservation || webOrder ? setConfirmReservationSaleOpen(true) : save(true)}>
+                    <ClipboardList className="mr-2 h-4 w-4" />{saving ? "Procesando..." : webOrder ? "Emitir factura y entregar" : "Emitir factura"}
                   </Button>
                 </div>
               </CardContent>
@@ -1781,9 +1815,11 @@ export function SalesPage() {
       <AlertDialog open={confirmReservationSaleOpen} onOpenChange={setConfirmReservationSaleOpen}>
         <AlertDialogContent>
           <AlertDialogHeader>
-            <AlertDialogTitle>¿Confirmar venta?</AlertDialogTitle>
+            <AlertDialogTitle>{webOrder ? "¿Facturar y entregar el pedido?" : "¿Confirmar venta?"}</AlertDialogTitle>
             <AlertDialogDescription>
-              Se facturarán {reservation?.quantity} unidad(es) de {reservation?.product_name} para {reservation?.customer_name}. Al confirmar, la reservación se completará y se descontará el stock.
+              {webOrder
+                ? `Se emitirá la factura para el pedido ${webOrder.order_number} de ${webOrder.customer_name}. Solo si la emisión es exitosa, el pedido quedará entregado.`
+                : `Se facturarán ${reservation?.quantity} unidad(es) de ${reservation?.product_name} para ${reservation?.customer_name}. Al confirmar, la reservación se completará y se descontará el stock.`}
             </AlertDialogDescription>
           </AlertDialogHeader>
           <AlertDialogFooter>

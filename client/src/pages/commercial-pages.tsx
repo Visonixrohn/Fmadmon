@@ -138,11 +138,12 @@ export function ReservationsPage() {
             <Input type="search" value={orderSearch} onChange={(event) => setOrderSearch(event.target.value)} placeholder="Buscar pedidos web..." aria-label="Buscar pedidos web" />
             {visibleOrders.length === 0 ? <Card><CardContent className="py-8 text-center text-sm text-muted-foreground">No hay pedidos web en este filtro.</CardContent></Card> : visibleOrders.map((order) => (
               <Card key={order.id}><CardContent className="space-y-3 pt-5">
-                <div className="flex justify-between gap-3"><div><p className="font-medium">{order.order_number} · {order.customer_name}</p><p className="text-sm text-muted-foreground">{order.customer_phone}</p></div><div className="text-right"><span className="rounded-full bg-muted px-2 py-1 text-xs">{order.status === "confirmed" ? "Reservado" : "Pendiente"}</span><p className="mt-1 font-semibold">{currency(order.total)}</p></div></div>
+                <div className="flex justify-between gap-3"><div><p className="font-medium">{order.order_number} · {order.customer_name}</p><p className="text-sm text-muted-foreground">{order.customer_phone}</p></div><div className="text-right"><span className="rounded-full bg-muted px-2 py-1 text-xs">{{ pending: "Pendiente", confirmed: "Reservado", completed: "Entregado", cancelled: "Cancelado" }[order.status] || order.status}</span><p className="mt-1 font-semibold">{currency(order.total)}</p></div></div>
                 <div className="space-y-1 border-t pt-2">{(order.web_order_items || []).map((item: any) => <p key={item.id} className="text-sm">{item.product_name} × {item.quantity}</p>)}</div>
                 <div className="flex justify-end gap-2">
                   {order.status === "pending" && <Button size="sm" disabled={working === order.id} onClick={() => updateOrder(order, "confirmed")}>Reservar stock</Button>}
-                  <Button size="sm" variant="destructive" disabled={working === order.id} onClick={() => updateOrder(order, "cancelled")}>Cancelar</Button>
+                  {order.status === "confirmed" && <Button size="sm" asChild><Link href={`/ventas/facturacion?web_order_id=${encodeURIComponent(order.id)}`}>Facturar y entregar</Link></Button>}
+                  {["pending", "confirmed"].includes(order.status) && <Button size="sm" variant="destructive" disabled={working === order.id} onClick={() => updateOrder(order, "cancelled")}>Cancelar</Button>}
                 </div>
               </CardContent></Card>
             ))}
