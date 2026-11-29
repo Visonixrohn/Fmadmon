@@ -148,7 +148,11 @@ export function TreasuryPage() {
     const movementTotal = entries
       .filter((entry) => entry.affects_balance && entry.account_id === account.code && entry.entry_date >= openingDate && entry.entry_date <= asOf)
       .reduce((sum, entry) => sum + Number(entry.amount || 0), 0);
-    return { ...account, expectedBalance: Number(account.opening_balance || 0) + movementTotal };
+    const expectedBalance = Number(account.opening_balance || 0) + movementTotal;
+    const currentBalance = account.reported_date === asOf && account.reported_balance != null
+      ? Number(account.reported_balance)
+      : expectedBalance;
+    return { ...account, expectedBalance, currentBalance };
   }), [accounts, entries, openingDate, asOf]);
 
   const loansOutstanding = useMemo(() => loans
@@ -167,24 +171,17 @@ export function TreasuryPage() {
   const expectedLiquid = cashExpected + bankExpected + unidentifiedBankExpected;
   const expectedTotalBalance = expectedLiquid + loansOutstanding;
   const bankCount = accountRows.filter((account) => account.account_type === "bank" && account.active).length;
-  const accountsNeedingReport = accountRows.filter((account) =>
-    (account.account_type !== "unassigned" || Math.abs(account.expectedBalance) > 0.005) &&
-      (account.reported_balance == null || account.reported_date !== asOf),
-  ).length;
-  const currentReports = accountRows.filter((account) => account.reported_date === asOf);
   const cashAccounts = accountRows.filter((account) => account.account_type === "cash");
   const bankAccounts = accountRows.filter((account) => account.account_type === "bank");
-  const cashReported = currentReports.filter((account) => account.account_type === "cash")
-    .reduce((sum, account) => sum + Number(account.reported_balance || 0), 0);
-  const bankReported = currentReports.filter((account) => account.account_type === "bank")
-    .reduce((sum, account) => sum + Number(account.reported_balance || 0), 0);
-  const cashMissingReports = cashAccounts.filter((account) => account.reported_date !== asOf).length;
-  const bankMissingReports = bankAccounts.filter((account) => account.reported_date !== asOf).length;
-  const cashVariance = cashMissingReports === 0 ? cashExpected - cashReported : null;
-  const bankVariance = bankMissingReports === 0 ? bankExpected - bankReported : null;
+  const cashReported = cashAccounts.reduce((sum, account) => sum + account.currentBalance, 0);
+  const bankReported = bankAccounts.reduce((sum, account) => sum + account.currentBalance, 0);
+  const cashVariance = cashReported - cashExpected;
+  const bankVariance = bankReported - bankExpected;
   const unassignedEntries = entries.filter((entry) =>
     entry.affects_balance && entry.account_id === "unassigned-bank" && entry.entry_date <= asOf,
   );
+  const displayAccounts = accountRows.filter((account) => account.account_type !== "unassigned" ||
+    Math.abs(account.expectedBalance) > 0.005 || unassignedEntries.length > 0);
   const detailEntries = useMemo(() => detailAccount
     ? entries
       .filter((entry) => entry.account_id === detailAccount.code && entry.affects_balance &&
@@ -359,7 +356,7 @@ export function TreasuryPage() {
           <Landmark className="h-5 w-5 text-muted-foreground" />
         </CardHeader>
         <CardContent className="space-y-3">
-          {loading ? <p className="py-6 text-center text-sm text-muted-foreground">Cargando saldos...</p> : accountRows.map((account) => (
+          {loading ? <p className="py-6 text-center text-sm text-muted-foreground">Cargando saldos...</p> : displayAccounts.map((account) => (
             <div key={account.code} className={`grid gap-3 rounded-lg border p-4 lg:items-center ${
               account.account_type === "unassigned"
                 ? "lg:grid-cols-[minmax(0,1.3fr)_minmax(0,1fr)_minmax(0,1fr)_auto]"
@@ -374,19 +371,9 @@ export function TreasuryPage() {
                   {!account.active && <Badge variant="outline" className="mt-1">Inhabilitada</Badge>}
                 </div>
               </div>
-              {account.account_type === "bank" ? <div className="text-sm">
+              {account.account_type === "bank" || account.account_type === "cash" ? <div className="text-sm">
                 Saldo actual
-                <strong className="block">{currency(account.reported_date === asOf && account.reported_balance != null
-                  ? account.reported_balance
-                  : account.expectedBalance)}</strong>
-                <span className="text-xs text-muted-foreground">
-                  {account.reported_date === asOf && account.reported_balance != null
-                    ? `Reportado al ${account.reported_date}`
-                    : "Calculado por movimientos"}
-                </span>
-              </div> : account.account_type === "cash" ? <div className="space-y-2 text-sm">
-                <p>Saldo inicial <strong className="block">{currency(account.opening_balance)}</strong></p>
-                <p>Saldo esperado <strong className="block">{currency(account.expectedBalance)}</strong></p>
+                <strong className="block">{currency(account.currentBalance)}</strong>
               </div> : <p className="text-sm">Saldo por identificar <strong className="block">{currency(account.expectedBalance)}</strong></p>}
               {account.account_type === "unassigned"
                 ? <div className="space-y-2 text-sm text-amber-800">
@@ -406,21 +393,18 @@ export function TreasuryPage() {
               </div>
             </div>
           ))}
-          {!loading && accountRows.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No hay cuentas para mostrar.</p>}
+          {!loading && displayAccounts.length === 0 && <p className="py-6 text-center text-sm text-muted-foreground">No hay cuentas para mostrar.</p>}
           {!loading && <div className="grid gap-3 border-t pt-4 text-sm sm:grid-cols-2 lg:grid-cols-3">
             <p>Saldo real reportado efectivo: <strong>{currency(cashReported)}</strong></p>
             <p>Saldo real reportado cuentas: <strong>{currency(bankReported)}</strong></p>
             <p>Saldo que debe haber en efectivo: <strong>{currency(cashExpected)}</strong></p>
             <p>Saldo que debe haber en cuentas: <strong>{currency(bankExpected)}</strong></p>
-            <p>Diferencia efectivo: <strong className={cashVariance == null ? "text-amber-700" : Math.abs(cashVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
-              {cashVariance == null ? "Pendiente de reportar" : currency(cashVariance)}
+            <p>Diferencia efectivo: <strong className={Math.abs(cashVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+              {currency(cashVariance)}
             </strong></p>
-            <p>Diferencia cuentas: <strong className={bankVariance == null ? "text-amber-700" : Math.abs(bankVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
-              {bankVariance == null ? "Pendiente de reportar" : currency(bankVariance)}
+            <p>Diferencia cuentas: <strong className={Math.abs(bankVariance) < 0.01 ? "text-green-700" : "text-destructive"}>
+              {currency(bankVariance)}
             </strong></p>
-            {accountsNeedingReport > 0 && <p className="text-amber-800 sm:col-span-2 lg:col-span-3">
-              Falta reportar el saldo real de {accountsNeedingReport} cuenta(s) para confirmar las diferencias.
-            </p>}
           </div>}
         </CardContent>
       </Card>
