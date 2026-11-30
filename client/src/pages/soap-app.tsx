@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ExternalLink } from "lucide-react";
+import { ExternalLink, Globe2, Mail, MapPin, Pencil, Phone } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, LineChart, Line, Legend } from "recharts";
 import { supabase } from "@/lib/supabase";
 import { Button } from "@/components/ui/button";
@@ -568,6 +568,8 @@ export function SettingsPage({
   const [saving, setSaving] = useState(false);
   const [logoFile, setLogoFile] = useState<File | null>(null);
   const [uploadingLogo, setUploadingLogo] = useState(false);
+  const [editorOpen, setEditorOpen] = useState(false);
+  const isWebSettings = fields.some((field) => field.name === "tiktok_url");
 
   useEffect(() => {
     let active = true;
@@ -601,6 +603,7 @@ export function SettingsPage({
       toast({ title: "No se pudieron guardar las configuraciones", description: error.message, variant: "destructive" });
       return;
     }
+    if (isWebSettings) setEditorOpen(false);
     toast({ title: "Configuración guardada" });
   };
 
@@ -639,55 +642,182 @@ export function SettingsPage({
     ? /^https?:\/\//i.test(values.logo_path) ? values.logo_path : supabase.storage.from("jabon").getPublicUrl(values.logo_path).data.publicUrl
     : null;
 
+  const renderSettingsFields = () => (
+    <>
+      {fields.some((field) => field.name === "logo_path") && (
+        <section className="space-y-3 sm:col-span-2">
+          <label className="block text-sm font-medium">Logo de Fragancia y Miel</label>
+          <div className="flex flex-wrap items-center gap-4">
+            {currentLogoUrl ? (
+              <img src={currentLogoUrl} alt="Logo actual" className="h-28 w-28 rounded-lg border bg-background object-contain p-2" />
+            ) : (
+              <div className="flex h-28 w-28 items-center justify-center rounded-lg border bg-muted text-sm text-muted-foreground">Sin logo</div>
+            )}
+            <div className="space-y-2">
+              <Input type="file" accept="image/*" onChange={(event) => setLogoFile(event.target.files?.[0] || null)} />
+              <Button type="button" onClick={updateLogo} disabled={uploadingLogo || loading}>
+                {uploadingLogo ? "Actualizando..." : "Actualizar logo"}
+              </Button>
+            </div>
+          </div>
+        </section>
+      )}
+      {fields.filter((field) => field.name !== "logo_path").map((field) => (
+        <div key={field.name} className={field.name === "about_text" ? "sm:col-span-2" : ""}>
+          <label className="mb-1.5 block text-sm font-medium">{field.label}</label>
+          {field.name === "about_text" ? (
+            <Textarea rows={5} value={values[field.name] ?? ""} onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))} />
+          ) : (
+            <Input
+              type={field.name.endsWith("_url") ? "url" : "text"}
+              value={values[field.name] ?? ""}
+              onChange={(event) => setValues((current) => ({ ...current, [field.name]: event.target.value }))}
+            />
+          )}
+        </div>
+      ))}
+    </>
+  );
+
+  const socialNetworks = [
+    { field: "tiktok_url", label: "TikTok" },
+    { field: "facebook_url", label: "Facebook" },
+    { field: "instagram_url", label: "Instagram" },
+  ].flatMap(({ field, label }) => {
+    const rawUrl = values[field];
+    if (typeof rawUrl !== "string" || !rawUrl.trim()) return [];
+    try {
+      const url = new URL(rawUrl.trim());
+      if (url.protocol !== "https:" && url.protocol !== "http:") return [];
+      return [{ label, url: url.href }];
+    } catch {
+      return [];
+    }
+  });
+
   return (
     <div className="space-y-6 p-4 md:p-6">
-      <div>
-        <h1 className="text-2xl font-bold">{title}</h1>
-        <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+      <div className="flex flex-wrap items-start justify-between gap-4">
+        <div>
+          <p className="mb-2 text-xs font-semibold uppercase tracking-[0.2em] text-primary">Presencia digital</p>
+          <h1 className="text-2xl font-bold tracking-tight md:text-3xl">{title}</h1>
+          <p className="mt-1 text-sm text-muted-foreground">{description}</p>
+        </div>
+        {isWebSettings && (
+          <Dialog open={editorOpen} onOpenChange={setEditorOpen}>
+            <Button onClick={() => setEditorOpen(true)} disabled={loading} className="gap-2">
+              <Pencil className="h-4 w-4" />
+              Editar configuración
+            </Button>
+            <DialogContent className="max-h-[90vh] overflow-y-auto sm:max-w-3xl">
+              <DialogHeader>
+                <DialogTitle>Editar configuración web</DialogTitle>
+              </DialogHeader>
+              <div className="grid gap-5 py-2 sm:grid-cols-2">{renderSettingsFields()}</div>
+              <div className="flex justify-end">
+                <Button onClick={save} disabled={saving}>{saving ? "Guardando..." : "Guardar cambios"}</Button>
+              </div>
+            </DialogContent>
+          </Dialog>
+        )}
       </div>
-      <Card>
-        <CardContent className="grid gap-5 pt-6 sm:grid-cols-2">
-          {loading ? (
-            <p className="text-sm text-muted-foreground">Cargando configuraciones...</p>
-          ) : (
-            <>
-              {fields.some((field) => field.name === "logo_path") && (
-                <section className="space-y-3 sm:col-span-2">
-                  <label className="block text-sm font-medium">Logo de Fragancia y Miel</label>
-                  <div className="flex flex-wrap items-center gap-4">
-                    {currentLogoUrl ? <img src={currentLogoUrl} alt="Logo actual" className="h-28 w-28 rounded-lg border object-contain p-2" /> : <div className="flex h-28 w-28 items-center justify-center rounded-lg border bg-muted text-sm text-muted-foreground">Sin logo</div>}
-                    <div className="space-y-2">
-                      <Input type="file" accept="image/*" onChange={(event) => setLogoFile(event.target.files?.[0] || null)} />
-                      <Button type="button" onClick={updateLogo} disabled={uploadingLogo || loading}>
-                        {uploadingLogo ? "Actualizando..." : "Actualizar logo"}
-                      </Button>
+      {loading ? (
+        <Card><CardContent className="py-12 text-center text-sm text-muted-foreground">Cargando configuraciones...</CardContent></Card>
+      ) : isWebSettings ? (
+        <>
+          <Card className="overflow-hidden border-primary/15 bg-gradient-to-br from-primary/10 via-card to-card">
+            <CardContent className="flex flex-col gap-6 p-6 sm:flex-row sm:items-center md:p-8">
+              {currentLogoUrl ? (
+                <img src={currentLogoUrl} alt="Logo del negocio" className="h-28 w-28 shrink-0 rounded-2xl border bg-background object-contain p-3 shadow-sm" />
+              ) : (
+                <div className="flex h-28 w-28 shrink-0 items-center justify-center rounded-2xl border bg-background text-muted-foreground">
+                  <Globe2 className="h-10 w-10" />
+                </div>
+              )}
+              <div className="min-w-0">
+                <p className="text-sm font-medium text-primary">Catálogo público</p>
+                <h2 className="mt-1 text-2xl font-bold">{values.business_name || "Nombre del negocio"}</h2>
+                <p className="mt-2 text-muted-foreground">{values.tagline || "Agrega un eslogan para presentar tu negocio."}</p>
+              </div>
+            </CardContent>
+          </Card>
+
+          <div className="grid gap-6 lg:grid-cols-[minmax(0,1fr)_minmax(0,1.3fr)]">
+            <Card>
+              <CardHeader>
+                <CardTitle>Información del negocio</CardTitle>
+              </CardHeader>
+              <CardContent className="space-y-5">
+                {[
+                  { label: "Teléfono", value: values.phone, icon: Phone },
+                  { label: "Correo", value: values.email, icon: Mail },
+                  { label: "Dirección", value: values.address, icon: MapPin },
+                ].map(({ label, value, icon: Icon }) => (
+                  <div key={label} className="flex items-start gap-3">
+                    <span className="rounded-lg bg-primary/10 p-2 text-primary"><Icon className="h-4 w-4" /></span>
+                    <div className="min-w-0">
+                      <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">{label}</p>
+                      <p className="mt-1 break-words text-sm">{value || "No configurado"}</p>
                     </div>
                   </div>
-                </section>
-              )}
-              {fields.filter((field) => field.name !== "logo_path").map((field) => (
-            <div key={field.name} className={field.name === "about_text" ? "sm:col-span-2" : ""}>
-              <label className="mb-1.5 block text-sm font-medium">{field.label}</label>
-              {field.name === "about_text" ? (
-                <Textarea rows={5} value={values[field.name] ?? ""} onChange={(event) => setValues({ ...values, [field.name]: event.target.value })} />
-              ) : (
-                <Input
-                  type={field.name.endsWith("_url") ? "url" : "text"}
-                  value={values[field.name] ?? ""}
-                  onChange={(event) => setValues({ ...values, [field.name]: event.target.value })}
-                />
-              )}
-            </div>
-              ))}
-            </>
-          )}
-          {!loading && (
+                ))}
+                <div className="border-t pt-4">
+                  <p className="text-xs font-medium uppercase tracking-wide text-muted-foreground">Acerca del negocio</p>
+                  <p className="mt-2 whitespace-pre-wrap text-sm leading-6">{values.about_text || "Agrega una descripción para contar más sobre tu negocio."}</p>
+                </div>
+              </CardContent>
+            </Card>
+
+            <Card>
+              <CardHeader>
+                <CardTitle>Redes sociales</CardTitle>
+                <p className="text-sm text-muted-foreground">
+                  Vista previa de los perfiles vinculados. Algunas redes bloquean la inserción; si no carga, usa “Ver perfil”.
+                </p>
+              </CardHeader>
+              <CardContent>
+                {socialNetworks.length ? (
+                  <div className="grid gap-4 sm:grid-cols-2">
+                    {socialNetworks.map(({ label, url }) => (
+                      <section key={label} className="overflow-hidden rounded-xl border bg-background">
+                        <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+                          <h3 className="font-semibold">{label}</h3>
+                          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+                            Ver perfil <ExternalLink className="h-3 w-3" />
+                          </a>
+                        </div>
+                        <iframe
+                          src={url}
+                          title={`Vista previa de ${label}`}
+                          loading="lazy"
+                          referrerPolicy="no-referrer"
+                          sandbox="allow-scripts allow-forms allow-popups"
+                          className="h-64 w-full bg-muted"
+                        />
+                      </section>
+                    ))}
+                  </div>
+                ) : (
+                  <div className="rounded-xl border border-dashed p-8 text-center">
+                    <Globe2 className="mx-auto h-8 w-8 text-muted-foreground" />
+                    <p className="mt-3 font-medium">Aún no hay redes vinculadas</p>
+                    <p className="mt-1 text-sm text-muted-foreground">Agrega los enlaces desde Editar configuración.</p>
+                  </div>
+                )}
+              </CardContent>
+            </Card>
+          </div>
+        </>
+      ) : (
+        <Card>
+          <CardContent className="grid gap-5 pt-6 sm:grid-cols-2">
+            {renderSettingsFields()}
             <div className="sm:col-span-2 flex justify-end">
               <Button onClick={save} disabled={saving}>{saving ? "Guardando..." : "Guardar cambios"}</Button>
             </div>
-          )}
-        </CardContent>
-      </Card>
+          </CardContent>
+        </Card>
+      )}
     </div>
   );
 }
