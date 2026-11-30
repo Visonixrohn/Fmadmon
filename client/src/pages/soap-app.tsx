@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { ExternalLink, Globe2, Mail, MapPin, Pencil, Phone } from "lucide-react";
 import { BarChart, Bar, XAxis, YAxis, CartesianGrid, Tooltip, ResponsiveContainer, PieChart, Pie, Cell, AreaChart, Area, LineChart, Line, Legend } from "recharts";
 import { supabase } from "@/lib/supabase";
@@ -31,6 +31,102 @@ type DataPageProps = {
 
 const money = (value: unknown) =>
   new Intl.NumberFormat("es-HN", { style: "currency", currency: "HNL" }).format(Number(value || 0));
+
+type SocialNetwork = {
+  label: string;
+  url: string;
+  platform: "TikTok" | "Facebook" | "Instagram";
+};
+
+function SocialNetworkPreview({ network }: { network: SocialNetwork }) {
+  const tiktokContainer = useRef<HTMLDivElement>(null);
+  const parsedUrl = new URL(network.url);
+  const instagramPost = network.platform === "Instagram"
+    ? parsedUrl.pathname.match(/^\/(p|reel|tv)\/([^/]+)/i)
+    : null;
+  const tiktokVideo = network.platform === "TikTok"
+    ? parsedUrl.pathname.match(/\/video\/(\d+)/)
+    : null;
+  const isTikTokVideo = Boolean(tiktokVideo);
+  const tiktokUsername = network.platform === "TikTok"
+    ? parsedUrl.pathname.match(/^\/@([^/]+)/)?.[1]
+    : null;
+  const isInstagramProfile = network.platform === "Instagram" && !instagramPost;
+
+  useEffect(() => {
+    if (!tiktokUsername || isTikTokVideo || !tiktokContainer.current) return;
+    const script = document.createElement("script");
+    script.src = "https://www.tiktok.com/embed.js";
+    script.async = true;
+    tiktokContainer.current.appendChild(script);
+    return () => script.remove();
+  }, [tiktokUsername, isTikTokVideo]);
+
+  let embedUrl: string | null = null;
+  if (network.platform === "Facebook") {
+    embedUrl = `https://www.facebook.com/plugins/page.php?href=${encodeURIComponent(network.url)}&tabs=timeline&width=500&height=520&small_header=false&adapt_container_width=true&hide_cover=false&show_facepile=true`;
+  } else if (instagramPost) {
+    embedUrl = `${parsedUrl.origin}/${instagramPost[1]}/${instagramPost[2]}/embed/`;
+  } else if (tiktokVideo) {
+    embedUrl = `https://www.tiktok.com/player/v1/${tiktokVideo[1]}?music_info=1&description=1`;
+  }
+
+  return (
+    <section className="overflow-hidden rounded-xl border bg-background">
+      <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
+        <div>
+          <h3 className="font-semibold">{network.label}</h3>
+          <p className="text-xs text-muted-foreground">Vista previa</p>
+        </div>
+        <a href={network.url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
+          Abrir perfil <ExternalLink className="h-3 w-3" />
+        </a>
+      </div>
+      {embedUrl ? (
+        <iframe
+          src={embedUrl}
+          title={`Vista previa de ${network.label}`}
+          loading="lazy"
+          className="block h-[520px] w-full border-0 bg-muted"
+          allow="autoplay; clipboard-write; encrypted-media; picture-in-picture; web-share"
+          allowFullScreen
+        />
+      ) : network.platform === "TikTok" && tiktokUsername ? (
+        <div ref={tiktokContainer} className="flex min-h-[520px] justify-center overflow-auto bg-muted/40 p-3">
+          <blockquote
+            className="tiktok-embed"
+            cite={network.url}
+            data-unique-id={tiktokUsername}
+            data-embed-type="creator"
+            style={{ maxWidth: 720, minWidth: 288, margin: 0 }}
+          >
+            <section>
+              <a href={network.url} target="_blank" rel="noopener noreferrer">@{tiktokUsername}</a>
+            </section>
+          </blockquote>
+        </div>
+      ) : isInstagramProfile ? (
+        <div className="flex min-h-[320px] flex-col items-center justify-center bg-gradient-to-br from-fuchsia-500 via-rose-500 to-amber-400 p-8 text-center text-white">
+          <div className="grid h-20 w-20 place-items-center rounded-[1.6rem] border-2 border-white/80 bg-white/15 text-4xl font-light">◎</div>
+          <p className="mt-5 text-lg font-semibold">Instagram</p>
+          <p className="mt-1 break-all text-sm text-white/90">{parsedUrl.pathname.replace(/^\/|\/$/g, "")}</p>
+          <p className="mt-4 max-w-xs text-sm text-white/90">
+            Instagram no permite insertar perfiles completos. Para mostrar una publicación aquí, configura un enlace a una publicación o reel.
+          </p>
+          <a href={network.url} target="_blank" rel="noopener noreferrer" className="mt-5 rounded-full bg-white px-4 py-2 text-sm font-semibold text-rose-600 hover:bg-white/90">
+            Ver perfil
+          </a>
+        </div>
+      ) : (
+        <div className="flex min-h-[320px] flex-col items-center justify-center bg-muted/40 p-8 text-center">
+          <Globe2 className="h-10 w-10 text-muted-foreground" />
+          <p className="mt-3 font-medium">No se pudo generar la vista previa</p>
+          <p className="mt-1 text-sm text-muted-foreground">Revisa que el enlace corresponda a un perfil público.</p>
+        </div>
+      )}
+    </section>
+  );
+}
 
 export function DataPage({
   title,
@@ -680,16 +776,17 @@ export function SettingsPage({
   );
 
   const socialNetworks = [
-    { field: "tiktok_url", label: "TikTok" },
-    { field: "facebook_url", label: "Facebook" },
-    { field: "instagram_url", label: "Instagram" },
-  ].flatMap(({ field, label }) => {
+    { field: "tiktok_url", label: "TikTok", platform: "TikTok" as const, domain: "tiktok.com" },
+    { field: "facebook_url", label: "Facebook", platform: "Facebook" as const, domain: "facebook.com" },
+    { field: "instagram_url", label: "Instagram", platform: "Instagram" as const, domain: "instagram.com" },
+  ].flatMap(({ field, label, platform, domain }) => {
     const rawUrl = values[field];
     if (typeof rawUrl !== "string" || !rawUrl.trim()) return [];
     try {
       const url = new URL(rawUrl.trim());
       if (url.protocol !== "https:" && url.protocol !== "http:") return [];
-      return [{ label, url: url.href }];
+      if (url.hostname !== domain && !url.hostname.endsWith(`.${domain}`)) return [];
+      return [{ label, url: url.href, platform }];
     } catch {
       return [];
     }
@@ -772,34 +869,14 @@ export function SettingsPage({
               <CardHeader>
                 <CardTitle>Redes sociales</CardTitle>
                 <p className="text-sm text-muted-foreground">
-                  Perfiles vinculados al catálogo. Abre cada enlace para ver su contenido en la red social.
+                  Vistas integradas de los perfiles públicos vinculados al catálogo.
                 </p>
               </CardHeader>
               <CardContent>
                 {socialNetworks.length ? (
-                  <div className="grid gap-4 sm:grid-cols-2">
-                    {socialNetworks.map(({ label, url }) => (
-                      <a
-                        key={label}
-                        href={url}
-                        target="_blank"
-                        rel="noopener noreferrer"
-                        className="group rounded-xl border bg-gradient-to-br from-background to-muted/60 p-5 transition-colors hover:border-primary/40 hover:bg-muted/50"
-                      >
-                        <div className="flex items-start justify-between gap-3">
-                          <div>
-                            <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
-                              {label}
-                            </span>
-                            <p className="mt-4 font-semibold">Visita nuestro perfil</p>
-                            <p className="mt-1 break-all text-sm text-muted-foreground">{new URL(url).hostname}</p>
-                          </div>
-                          <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
-                        </div>
-                        <span className="mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary">
-                          Abrir {label} <ExternalLink className="h-3.5 w-3.5" />
-                        </span>
-                      </a>
+                  <div className="grid gap-5">
+                    {socialNetworks.map((network) => (
+                      <SocialNetworkPreview key={network.label} network={network} />
                     ))}
                   </div>
                 ) : (
