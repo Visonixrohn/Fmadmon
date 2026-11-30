@@ -103,7 +103,7 @@ export function AppSidebar({ onLogout }: { onLogout?: () => void }) {
     : null;
 
   return (
-    <Sidebar>
+    <Sidebar mobileSide="bottom">
       <SidebarHeader className="border-b p-4">
         <Link href="/" className="flex items-center gap-3">
           {logoUrl ? <img src={logoUrl} alt="Logo Fragancia y Miel" className="h-10 w-10 rounded-full border object-contain" /> : <div className="flex h-10 w-10 items-center justify-center rounded-full bg-amber-100 text-lg">🧼</div>}

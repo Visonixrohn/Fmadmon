@@ -1,13 +1,13 @@
 import React, { useEffect, useState } from "react";
 import { Switch, Route, useLocation } from "wouter";
-import { Search } from "lucide-react";
+import { Menu, Search, X } from "lucide-react";
 import { QueryClientProvider } from "@tanstack/react-query";
 import { queryClient } from "./lib/queryClient";
 import { Toaster } from "@/components/ui/toaster";
 import { TooltipProvider } from "@/components/ui/tooltip";
 import { ThemeProvider } from "@/lib/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
-import { SidebarProvider, SidebarTrigger } from "@/components/ui/sidebar";
+import { SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
 import { supabase } from "@/lib/supabase";
 import Login from "@/pages/login";
@@ -190,6 +190,25 @@ const searchRoutes = [
   ["Configuración Fiscal / SAR", "/administracion/configuracion-fiscal-sar"],
 ] as const;
 
+function MobileMenuButton() {
+  const { isMobile, openMobile, setOpenMobile } = useSidebar();
+
+  if (!isMobile) return null;
+
+  return (
+    <button
+      type="button"
+      aria-label={openMobile ? "Cerrar menú de navegación" : "Abrir menú de navegación"}
+      aria-expanded={openMobile}
+      onClick={() => setOpenMobile(!openMobile)}
+      className="fixed bottom-[calc(env(safe-area-inset-bottom)+1rem)] left-1/2 z-40 flex min-h-12 -translate-x-1/2 items-center gap-2 rounded-full bg-primary px-6 text-sm font-semibold text-primary-foreground shadow-xl transition-transform active:scale-95 md:hidden"
+    >
+      {openMobile ? <X className="h-5 w-5" /> : <Menu className="h-5 w-5" />}
+      Menú
+    </button>
+  );
+}
+
 export default function App() {
   const [authed, setAuthed] = useState(() => localStorage.getItem("admon-auth") === "true");
   const [ready, setReady] = useState(!localStorage.getItem("admon-auth"));
@@ -279,10 +298,11 @@ export default function App() {
                       </div>
                     )}
                   </div>
-                  <div className="flex items-center gap-2"><ThemeToggle /><SidebarTrigger /></div>
+                  <div className="flex items-center gap-2"><ThemeToggle /><SidebarTrigger className="hidden md:inline-flex" /></div>
                 </header>
-                <main className="flex-1 overflow-auto"><Router /></main>
+                <main className="flex-1 overflow-auto pb-24 md:pb-0"><Router /></main>
               </div>
+              <MobileMenuButton />
             </div>
           </SidebarProvider>
           <Toaster />
