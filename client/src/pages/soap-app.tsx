@@ -9,6 +9,8 @@ import { useToast } from "@/hooks/use-toast";
 import { Dialog, DialogContent, DialogHeader, DialogTitle, DialogTrigger } from "@/components/ui/dialog";
 import { Select, SelectContent, SelectItem, SelectTrigger, SelectValue } from "@/components/ui/select";
 import { Textarea } from "@/components/ui/textarea";
+import { HondurasHolidaysWidget } from "@/components/honduras-holidays-widget";
+import { WeatherMarineWidget } from "@/components/weather-marine-widget";
 import { loadBatchStock } from "@/pages/operational-pages";
 
 type Field = {
@@ -502,6 +504,8 @@ export function DashboardPage() {
   return (
     <div className="p-4 md:p-6 space-y-6">
       <div><h1 className="text-2xl font-bold">Dashboard</h1><p className="text-muted-foreground text-sm">Resumen operativo y financiero de producción y ventas</p></div>
+      <WeatherMarineWidget />
+      <HondurasHolidaysWidget />
       <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
         {cards.map(([title, count, subtitle]) => (
           <Card key={String(title)}><CardHeader><CardTitle className="text-sm text-muted-foreground">{String(title)}</CardTitle></CardHeader><CardContent><div className="text-3xl font-bold">{String(count)}</div><p className="text-xs text-muted-foreground mt-1">{String(subtitle)}</p></CardContent></Card>
