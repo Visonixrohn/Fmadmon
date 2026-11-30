@@ -19,3 +19,5 @@ Para habilitar la conciliación de caja y bancos y el libro diario, ejecuta [`20
 Para registrar movimientos manuales por cuenta y administrar la baja segura de bancos, ejecuta [`20261129_treasury_account_movements.sql`](./migrations/20261129_treasury_account_movements.sql) después de la migración anterior.
 
 Para asignar préstamos y sus devoluciones a la cuenta de efectivo o banco correspondiente, ejecuta [`20261130_loan_account_selection.sql`](./migrations/20261130_loan_account_selection.sql) después de las migraciones de tesorería.
+
+Para transferir entre cuentas de efectivo y bancos y reflejar ambos lados de forma compensada en el libro diario, ejecuta [`20261208_treasury_account_transfers.sql`](./migrations/20261208_treasury_account_transfers.sql) después de las migraciones anteriores.

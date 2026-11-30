@@ -1,5 +1,5 @@
 import { useEffect, useMemo, useState } from "react";
-import { ArrowDownCircle, ArrowUpCircle, Banknote, Landmark, Plus, RefreshCw, Trash2 } from "lucide-react";
+import { ArrowDownCircle, ArrowRightLeft, ArrowUpCircle, Banknote, Landmark, Plus, RefreshCw, Trash2 } from "lucide-react";
 import { supabase } from "@/lib/supabase";
 import { useToast } from "@/hooks/use-toast";
 import { Button } from "@/components/ui/button";
@@ -22,7 +22,7 @@ type Account = {
 
 export type JournalEntry = {
   source_id: string;
-  source_type: "sale" | "expense" | "income" | "purchase" | "loan" | "loan_repayment" | "manual_movement";
+  source_type: "sale" | "expense" | "income" | "purchase" | "loan" | "loan_repayment" | "manual_movement" | "transfer";
   entry_date: string;
   reference: string;
   description: string;
@@ -38,7 +38,7 @@ const currency = (value: number | string | null | undefined) =>
 const today = () => new Date().toISOString().slice(0, 10);
 const firstDayOfMonth = () => `${today().slice(0, 8)}01`;
 
-const sourceTables: Record<JournalEntry["source_type"], string> = {
+const sourceTables: Record<Exclude<JournalEntry["source_type"], "transfer">, string> = {
   sale: "sales",
   expense: "expenses",
   income: "additional_incomes",
@@ -56,6 +56,7 @@ const sourceLabels: Record<JournalEntry["source_type"], string> = {
   loan: "Dinero prestado",
   loan_repayment: "Devolución recibida",
   manual_movement: "Movimiento manual",
+  transfer: "Transferencia entre cuentas",
 };
 
 const methodLabels: Record<string, string> = {
@@ -64,6 +65,7 @@ const methodLabels: Record<string, string> = {
   card: "Tarjeta",
   other: "Otro",
   manual: "Manual",
+  internal_transfer: "Transferencia entre cuentas",
 };
 
 export async function loadJournalEntries() {
@@ -101,6 +103,15 @@ export function TreasuryPage() {
   const [movementAccount, setMovementAccount] = useState<Account | null>(null);
   const [movementForm, setMovementForm] = useState({ movement_date: today(), direction: "inflow", description: "", amount: "" });
   const [savingMovement, setSavingMovement] = useState(false);
+  const [transferDialogOpen, setTransferDialogOpen] = useState(false);
+  const [transferForm, setTransferForm] = useState({
+    source_account_id: "",
+    destination_account_id: "",
+    transfer_date: today(),
+    description: "",
+    amount: "",
+  });
+  const [savingTransfer, setSavingTransfer] = useState(false);
   const [detailAccount, setDetailAccount] = useState<Account | null>(null);
   const [unassignedDialogOpen, setUnassignedDialogOpen] = useState(false);
   const [unassignedAccountChoices, setUnassignedAccountChoices] = useState<Record<string, string>>({});
@@ -173,6 +184,9 @@ export function TreasuryPage() {
   const bankCount = accountRows.filter((account) => account.account_type === "bank" && account.active).length;
   const cashAccounts = accountRows.filter((account) => account.account_type === "cash");
   const bankAccounts = accountRows.filter((account) => account.account_type === "bank");
+  const transferAccounts = accounts.filter((account) =>
+    account.active && (account.account_type === "cash" || account.account_type === "bank"),
+  );
   const cashReported = cashAccounts.reduce((sum, account) => sum + account.currentBalance, 0);
   const bankReported = bankAccounts.reduce((sum, account) => sum + account.currentBalance, 0);
   const cashVariance = cashReported - cashExpected;
@@ -266,7 +280,53 @@ export function TreasuryPage() {
     await load();
   };
 
+  const openTransferDialog = () => {
+    setTransferForm({
+      source_account_id: transferAccounts[0]?.code || "",
+      destination_account_id: transferAccounts[1]?.code || "",
+      transfer_date: today(),
+      description: "",
+      amount: "",
+    });
+    setTransferDialogOpen(true);
+  };
+
+  const createTransfer = async () => {
+    const amount = Number(transferForm.amount);
+    if (!transferForm.source_account_id || !transferForm.destination_account_id ||
+        transferForm.source_account_id === transferForm.destination_account_id ||
+        !transferForm.transfer_date || !transferForm.description.trim() ||
+        !Number.isFinite(amount) || amount <= 0 ||
+        !transferAccounts.some((account) => account.code === transferForm.source_account_id) ||
+        !transferAccounts.some((account) => account.code === transferForm.destination_account_id)) {
+      toast({ title: "Completa origen, destino, concepto, fecha e importe válidos", variant: "destructive" });
+      return;
+    }
+
+    setSavingTransfer(true);
+    const { error } = await supabase.from("financial_account_transfers").insert({
+      source_account_id: transferForm.source_account_id,
+      destination_account_id: transferForm.destination_account_id,
+      transfer_date: transferForm.transfer_date,
+      description: transferForm.description.trim(),
+      amount,
+    });
+    setSavingTransfer(false);
+    if (error) {
+      toast({ title: "No se pudo registrar la transferencia", description: error.message, variant: "destructive" });
+      return;
+    }
+
+    toast({ title: "Transferencia registrada en el libro diario" });
+    setTransferDialogOpen(false);
+    await load();
+  };
+
   const assignUnassignedEntry = async (entry: JournalEntry) => {
+    if (entry.source_type === "transfer") {
+      toast({ title: "Las cuentas de una transferencia no se pueden reasignar", variant: "destructive" });
+      return;
+    }
     const accountId = unassignedAccountChoices[entry.source_id];
     if (!accountId || !accounts.some((account) => account.code === accountId && account.active && account.account_type === "bank")) {
       toast({ title: "Selecciona una cuenta bancaria activa", variant: "destructive" });
@@ -325,6 +385,9 @@ export function TreasuryPage() {
         </div>
         <div className="flex flex-wrap gap-2">
           <Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className="mr-2 h-4 w-4" />Actualizar</Button>
+          <Button variant="outline" onClick={openTransferDialog} disabled={transferAccounts.length < 2}>
+            <ArrowRightLeft className="mr-2 h-4 w-4" />Transferencia
+          </Button>
           <Button onClick={() => setAccountDialogOpen(true)}><Plus className="mr-2 h-4 w-4" />Agregar banco</Button>
         </div>
       </div>
@@ -443,6 +506,45 @@ export function TreasuryPage() {
           </div>
         </DialogContent>
       </Dialog>
+      <Dialog open={transferDialogOpen} onOpenChange={setTransferDialogOpen}>
+        <DialogContent>
+          <DialogHeader>
+            <DialogTitle>Transferir entre cuentas</DialogTitle>
+            <DialogDescription>El movimiento se registrará como salida del origen y entrada al destino, sin alterar los ingresos ni los gastos.</DialogDescription>
+          </DialogHeader>
+          <div className="space-y-3">
+            <label className="block space-y-1.5 text-sm">Cuenta de origen
+              <Select value={transferForm.source_account_id} onValueChange={(source_account_id) => setTransferForm({ ...transferForm, source_account_id })}>
+                <SelectTrigger><SelectValue placeholder="Selecciona el origen" /></SelectTrigger>
+                <SelectContent>{transferAccounts.map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </label>
+            <label className="block space-y-1.5 text-sm">Cuenta de destino
+              <Select value={transferForm.destination_account_id} onValueChange={(destination_account_id) => setTransferForm({ ...transferForm, destination_account_id })}>
+                <SelectTrigger><SelectValue placeholder="Selecciona el destino" /></SelectTrigger>
+                <SelectContent>{transferAccounts.map((account) => <SelectItem key={account.code} value={account.code}>{account.name}</SelectItem>)}</SelectContent>
+              </Select>
+            </label>
+            <label className="block space-y-1.5 text-sm">Concepto
+              <Input value={transferForm.description} onChange={(event) => setTransferForm({ ...transferForm, description: event.target.value })} placeholder="Ej. Depósito de efectivo" />
+            </label>
+            <div className="grid gap-3 sm:grid-cols-2">
+              <label className="space-y-1.5 text-sm">Importe
+                <Input type="number" min="0.01" step="0.01" value={transferForm.amount} onChange={(event) => setTransferForm({ ...transferForm, amount: event.target.value })} />
+              </label>
+              <label className="space-y-1.5 text-sm">Fecha
+                <Input type="date" value={transferForm.transfer_date} onChange={(event) => setTransferForm({ ...transferForm, transfer_date: event.target.value })} />
+              </label>
+            </div>
+            <div className="flex justify-end gap-2">
+              <Button variant="outline" onClick={() => setTransferDialogOpen(false)}>Cancelar</Button>
+              <Button disabled={savingTransfer || transferAccounts.length < 2} onClick={() => void createTransfer()}>
+                {savingTransfer ? "Guardando..." : "Registrar transferencia"}
+              </Button>
+            </div>
+          </div>
+        </DialogContent>
+      </Dialog>
       <Dialog open={Boolean(movementAccount)} onOpenChange={(open) => { if (!open) setMovementAccount(null); }}>
         <DialogContent>
           <DialogHeader><DialogTitle>Registrar movimiento · {movementAccount?.name}</DialogTitle></DialogHeader>
@@ -495,7 +597,7 @@ export function TreasuryPage() {
                 <table className="w-full min-w-[900px] text-sm">
                   <thead><tr className="border-b text-left">{["Fecha", "Tipo", "Referencia / concepto", "Forma", "Estado", "Entrada", "Salida"].map((heading) => <th key={heading} className="px-2 py-3">{heading}</th>)}</tr></thead>
                   <tbody>{detailEntries.map((entry) => (
-                    <tr key={`${entry.source_type}-${entry.source_id}`} className="border-b last:border-0">
+                    <tr key={`${entry.source_type}-${entry.source_id}-${entry.account_id || "none"}`} className="border-b last:border-0">
                       <td className="px-2 py-3">{entry.entry_date}</td>
                       <td className="px-2 py-3">{sourceLabels[entry.source_type]}</td>
                       <td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td>
@@ -591,8 +693,9 @@ export function AccountingReportsPage({ report }: { report: AccountingReport }) 
 
   const periodEntries = entries.filter((entry) => entry.entry_date >= from && entry.entry_date <= to);
   const paidEntries = periodEntries.filter((entry) => entry.affects_balance);
-  const inflows = paidEntries.filter((entry) => Number(entry.amount) > 0).reduce((sum, entry) => sum + Number(entry.amount), 0);
-  const outflows = paidEntries.filter((entry) => Number(entry.amount) < 0).reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
+  const cashFlowEntries = paidEntries.filter((entry) => entry.source_type !== "transfer");
+  const inflows = cashFlowEntries.filter((entry) => Number(entry.amount) > 0).reduce((sum, entry) => sum + Number(entry.amount), 0);
+  const outflows = cashFlowEntries.filter((entry) => Number(entry.amount) < 0).reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
   const sales = paidEntries.filter((entry) => entry.source_type === "sale").reduce((sum, entry) => sum + Number(entry.amount), 0);
   const income = paidEntries.filter((entry) => entry.source_type === "income").reduce((sum, entry) => sum + Number(entry.amount), 0);
   const expenses = paidEntries.filter((entry) => entry.source_type === "expense").reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
@@ -636,7 +739,7 @@ export function AccountingReportsPage({ report }: { report: AccountingReport }) 
                 <table className="w-full min-w-[720px] text-sm"><thead><tr className="border-b text-left">{["Fecha", "Referencia", "Estado", "Debe", "Haber"].map((h) => <th key={h} className="px-2 py-3">{h}</th>)}</tr></thead><tbody>
                   {rows.map((entry) => {
                     const amount = Number(entry.amount);
-                    return <tr key={`${entry.source_type}-${entry.source_id}`} className="border-b last:border-0"><td className="px-2 py-3">{entry.entry_date}</td><td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td><td className="px-2 py-3">{entry.affects_balance ? "Pagado" : "Pendiente"}</td><td className="px-2 py-3 text-right">{amount > 0 ? currency(amount) : "—"}</td><td className="px-2 py-3 text-right">{amount < 0 ? currency(Math.abs(amount)) : "—"}</td></tr>;
+                    return <tr key={`${entry.source_type}-${entry.source_id}-${entry.account_id || "none"}`} className="border-b last:border-0"><td className="px-2 py-3">{entry.entry_date}</td><td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td><td className="px-2 py-3">{entry.affects_balance ? "Pagado" : "Pendiente"}</td><td className="px-2 py-3 text-right">{amount > 0 ? currency(amount) : "—"}</td><td className="px-2 py-3 text-right">{amount < 0 ? currency(Math.abs(amount)) : "—"}</td></tr>;
                   })}
                 </tbody></table>
               </CardContent></Card>
@@ -713,6 +816,10 @@ export function JournalPage() {
     .reduce((sum, entry) => sum + Math.abs(Number(entry.amount)), 0);
 
   const assignEntry = async (entry: JournalEntry, accountCode: string) => {
+    if (entry.source_type === "transfer") {
+      toast({ title: "Las cuentas de una transferencia no se pueden reasignar", variant: "destructive" });
+      return;
+    }
     const accountId = accountCode === "default" ? null : accountCode;
     const { error } = await supabase.from(sourceTables[entry.source_type])
       .update(entry.source_type === "manual_movement" ? { account_id: accountId } : { financial_account_id: accountId })
@@ -732,7 +839,7 @@ export function JournalPage() {
   return (
     <div className="space-y-6 p-4 md:p-6">
       <div className="flex flex-wrap items-start justify-between gap-4">
-        <div><h1 className="text-2xl font-bold">Libro diario</h1><p className="mt-1 text-sm text-muted-foreground">Movimientos existentes de ventas, ingresos, gastos, compras y préstamos, con su cuenta y efecto en caja.</p></div>
+        <div><h1 className="text-2xl font-bold">Libro diario</h1><p className="mt-1 text-sm text-muted-foreground">Movimientos de ventas, ingresos, gastos, compras, préstamos y transferencias, con su cuenta y efecto en caja.</p></div>
         <Button variant="outline" onClick={() => void load()} disabled={loading}><RefreshCw className="mr-2 h-4 w-4" />Actualizar</Button>
       </div>
 
@@ -755,14 +862,14 @@ export function JournalPage() {
             <table className="w-full min-w-[950px] text-sm">
               <thead><tr className="border-b text-left">{["Fecha", "Tipo", "Referencia / concepto", "Forma", "Estado", "Cuenta", "Importe"].map((heading) => <th key={heading} className="px-2 py-3">{heading}</th>)}</tr></thead>
               <tbody>{filtered.map((entry) => (
-                <tr key={`${entry.source_type}-${entry.source_id}`} className="border-b last:border-0">
+                <tr key={`${entry.source_type}-${entry.source_id}-${entry.account_id || "none"}`} className="border-b last:border-0">
                   <td className="px-2 py-3">{entry.entry_date}</td>
                   <td className="px-2 py-3">{sourceLabels[entry.source_type]}</td>
                   <td className="px-2 py-3"><strong>{entry.reference}</strong><span className="block text-xs text-muted-foreground">{entry.description}</span></td>
                   <td className="px-2 py-3">{methodLabels[entry.payment_method] || entry.payment_method}</td>
                   <td className="px-2 py-3"><Badge variant={entry.affects_balance ? "secondary" : "outline"}>{entry.affects_balance ? "Pagado" : "Pendiente · no afecta saldo"}</Badge></td>
                   <td className="px-2 py-3">
-                    {entry.affects_balance && (entry.account_id == null || accounts.some((account) => account.code === entry.account_id && account.active)) ? <Select value={entry.account_id || "default"} onValueChange={(value) => void assignEntry(entry, value)}>
+                    {entry.affects_balance && entry.source_type !== "transfer" && (entry.account_id == null || accounts.some((account) => account.code === entry.account_id && account.active)) ? <Select value={entry.account_id || "default"} onValueChange={(value) => void assignEntry(entry, value)}>
                       <SelectTrigger className="w-52"><SelectValue /></SelectTrigger>
                       <SelectContent>
                         {entry.source_type !== "manual_movement" && <SelectItem value="default">Según forma de pago</SelectItem>}
