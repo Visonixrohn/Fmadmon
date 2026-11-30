@@ -211,6 +211,79 @@
   }
 }
 
+@media screen and (max-width: 767px) {
+  table[data-mobile-card-view] {
+    display: block;
+    width: 100%;
+    min-width: 0 !important;
+    border-collapse: separate;
+    border-spacing: 0;
+  }
+
+  table[data-mobile-card-view] > thead {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip: rect(0, 0, 0, 0);
+    white-space: nowrap;
+    clip-path: inset(50%);
+  }
+
+  table[data-mobile-card-view] > tbody {
+    display: grid;
+    gap: 0.75rem;
+    width: 100%;
+  }
+
+  table[data-mobile-card-view] > tbody > tr {
+    display: block;
+    overflow: hidden;
+    border: 1px solid hsl(var(--border));
+    border-radius: 0.75rem;
+    background: hsl(var(--card));
+    padding: 0.25rem 0.75rem;
+    box-shadow: 0 1px 3px rgb(0 0 0 / 0.08);
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td {
+    display: grid !important;
+    grid-template-columns: minmax(5.5rem, 0.7fr) minmax(0, 1.3fr);
+    align-items: start;
+    gap: 0.5rem;
+    border: 0;
+    border-bottom: 1px solid hsl(var(--border) / 0.65);
+    padding: 0.65rem 0.15rem;
+    text-align: left !important;
+    overflow-wrap: anywhere;
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td:last-child {
+    border-bottom: 0;
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td::before {
+    content: attr(data-mobile-label);
+    color: hsl(var(--muted-foreground));
+    font-size: 0.75rem;
+    font-weight: 600;
+    line-height: 1.25rem;
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td:not([data-mobile-label]) {
+    grid-template-columns: minmax(0, 1fr);
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td:not([data-mobile-label])::before {
+    display: none;
+  }
+
+  table[data-mobile-card-view] > tbody > tr > td > * {
+    min-width: 0;
+    max-width: 100%;
+  }
+}
+
 /**
  * Using the elevate system.
  * Automatic contrast adjustment.

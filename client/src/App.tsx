@@ -9,6 +9,7 @@ import { ThemeProvider } from "@/lib/theme-provider";
 import { ThemeToggle } from "@/components/theme-toggle";
 import { SidebarProvider, SidebarTrigger, useSidebar } from "@/components/ui/sidebar";
 import { AppSidebar } from "@/components/app-sidebar";
+import { ResponsiveTableCards } from "@/components/responsive-table-cards";
 import { supabase } from "@/lib/supabase";
 import Login from "@/pages/login";
 import { DashboardPage, DataPage, SettingsPage, WebProductsPage } from "@/pages/soap-app";
@@ -300,7 +301,10 @@ export default function App() {
                   </div>
                   <div className="flex items-center gap-2"><ThemeToggle /><SidebarTrigger className="hidden md:inline-flex" /></div>
                 </header>
-                <main className="flex-1 overflow-auto pb-24 md:pb-0"><Router /></main>
+                <main className="flex-1 overflow-auto pb-24 md:pb-0">
+                  <ResponsiveTableCards />
+                  <Router />
+                </main>
               </div>
               <MobileMenuButton />
             </div>
