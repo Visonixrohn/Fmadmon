@@ -772,29 +772,34 @@ export function SettingsPage({
               <CardHeader>
                 <CardTitle>Redes sociales</CardTitle>
                 <p className="text-sm text-muted-foreground">
-                  Vista previa de los perfiles vinculados. Algunas redes bloquean la inserción; si no carga, usa “Ver perfil”.
+                  Perfiles vinculados al catálogo. Abre cada enlace para ver su contenido en la red social.
                 </p>
               </CardHeader>
               <CardContent>
                 {socialNetworks.length ? (
                   <div className="grid gap-4 sm:grid-cols-2">
                     {socialNetworks.map(({ label, url }) => (
-                      <section key={label} className="overflow-hidden rounded-xl border bg-background">
-                        <div className="flex items-center justify-between gap-3 border-b px-4 py-3">
-                          <h3 className="font-semibold">{label}</h3>
-                          <a href={url} target="_blank" rel="noopener noreferrer" className="inline-flex items-center gap-1 text-xs font-medium text-primary hover:underline">
-                            Ver perfil <ExternalLink className="h-3 w-3" />
-                          </a>
+                      <a
+                        key={label}
+                        href={url}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="group rounded-xl border bg-gradient-to-br from-background to-muted/60 p-5 transition-colors hover:border-primary/40 hover:bg-muted/50"
+                      >
+                        <div className="flex items-start justify-between gap-3">
+                          <div>
+                            <span className="inline-flex rounded-full bg-primary/10 px-2.5 py-1 text-xs font-semibold text-primary">
+                              {label}
+                            </span>
+                            <p className="mt-4 font-semibold">Visita nuestro perfil</p>
+                            <p className="mt-1 break-all text-sm text-muted-foreground">{new URL(url).hostname}</p>
+                          </div>
+                          <ExternalLink className="h-4 w-4 shrink-0 text-muted-foreground transition-colors group-hover:text-primary" />
                         </div>
-                        <iframe
-                          src={url}
-                          title={`Vista previa de ${label}`}
-                          loading="lazy"
-                          referrerPolicy="no-referrer"
-                          sandbox="allow-scripts allow-forms allow-popups"
-                          className="h-64 w-full bg-muted"
-                        />
-                      </section>
+                        <span className="mt-5 inline-flex items-center gap-2 text-sm font-medium text-primary">
+                          Abrir {label} <ExternalLink className="h-3.5 w-3.5" />
+                        </span>
+                      </a>
                     ))}
                   </div>
                 ) : (
